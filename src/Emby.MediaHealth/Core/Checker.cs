@@ -150,7 +150,10 @@ namespace Emby.MediaHealth.Core
             if (video != null && options.DecodeTests)
             {
                 Add(await DecodeTest(path, 0, false, options.ToolTimeout, ct).ConfigureAwait(false));
-                if (duration > 60) Add(await DecodeTest(path, duration - 20, true, options.ToolTimeout, ct).ConfigureAwait(false));
+                // The end test starts 20 s before the picture's own end: many files list a longer length because their
+                // audio runs on past the picture, which is not damage (Finding Nemo, Alien in the Dec 2026 scan).
+                var videoEnd = double.TryParse(video.duration, NumberStyles.Float, CultureInfo.InvariantCulture, out var vd) && vd > 0 ? Math.Min(vd, duration) : duration;
+                if (videoEnd > 60) Add(await DecodeTest(path, videoEnd - 20, true, options.ToolTimeout, ct).ConfigureAwait(false));
             }
             return result;
         }
@@ -180,7 +183,8 @@ namespace Emby.MediaHealth.Core
                 "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", start.ToString("0.00", CultureInfo.InvariantCulture),
                 "-i", path, "-t", "6", "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-progress", "pipe:1", "-"
             }, t), timeout, ct).ConfigureAwait(false);
-            if (r == null) return new Issue(atEnd ? Kinds.TruncatedEnd : Kinds.DecodeStart, (atEnd ? "last 20 s" : "first seconds") + ": ffmpeg took too long");
+            // Too slow is not damage (a 17 GB file over a busy share): noted as picture errors to look at, not as cut short.
+            if (r == null) return new Issue(Kinds.DecodeErrors, (atEnd ? "last 20 s" : "first seconds") + ": the decode test took too long, check by playing it");
             return Decode.Judge(atEnd, r.ExitCode, r.StdOut, r.StdErr);
         }
 
