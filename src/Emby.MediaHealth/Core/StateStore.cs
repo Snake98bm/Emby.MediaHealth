@@ -46,6 +46,9 @@ namespace Emby.MediaHealth.Core
         public DateTime CheckedUtc { get; set; }
         public double DurationSeconds { get; set; }
         public string Video { get; set; }
+
+        /// <summary>XXH64 of the whole file when it was last read in full; null when checksums are off.</summary>
+        public string Hash { get; set; }
         public List<Issue> Issues { get; set; } = new List<Issue>();
     }
 

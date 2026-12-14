@@ -96,7 +96,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             var checker = new Checker(FfmpegRunner.FromEmby(_ffmpeg), _json);
             var fixer = new FixRunner(checker, new SarFixer(FfmpegRunner.FromEmby(_ffmpeg), checker), log);
             var limiter = new ReadLimiter(() => (long)Math.Max(0, cfg.MaxReadMBps) * 1000 * 1000);
-            var options = new CheckOptions { ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests };
+            var options = new CheckOptions { ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums };
             var summary = new RunSummary { LogFile = log.FileName };
             var lastSave = DateTime.UtcNow;
 
@@ -115,7 +115,25 @@ namespace Emby.MediaHealth.ScheduledTasks
                 FileResult r;
                 try
                 {
-                    r = await checker.Check(item.Path, options, limiter, ct).ConfigureAwait(false);
+                    state.Results.TryGetValue(item.Path, out var previous);
+                    if (cfg.KeepChecksums && Unchanged(item.Path, previous))
+                    {
+                        // Same size and date as when it was checked: compare the checksum only.
+                        r = await checker.Recheck(item.Path, previous, options, limiter, ct).ConfigureAwait(false);
+                        if (r == null)
+                        {
+                            previous.CheckedUtc = DateTime.UtcNow;
+                            summary.Checked++;
+                            progress.Report(100.0 * (n + 1) / due.Count);
+                            continue;
+                        }
+                        // Keep the first checksum, so the next run still compares against the good copy.
+                        r.Hash = previous.Hash;
+                    }
+                    else
+                    {
+                        r = await checker.Check(item.Path, options, limiter, ct).ConfigureAwait(false);
+                    }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -171,6 +189,13 @@ namespace Emby.MediaHealth.ScheduledTasks
         {
             plugin.State.Save(state);
             return true;
+        }
+
+        private static bool Unchanged(string path, FileResult previous)
+        {
+            if (previous?.Hash == null || previous.Stamp == null) return false;
+            try { return FileStamp.Of(path).Matches(previous.Stamp); }
+            catch (Exception) { return false; }
         }
 
         internal static bool IsDue(HealthState state, string path, PluginConfiguration cfg)

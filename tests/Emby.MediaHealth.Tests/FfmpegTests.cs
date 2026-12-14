@@ -127,6 +127,30 @@ public sealed class FfmpegTests : IDisposable
     }
 
     [Fact]
+    public async Task Bit_rot_is_caught_when_size_and_date_stay_the_same()
+    {
+        NeedFfmpeg();
+        var path = await Make("rot", 60);
+        var first = await _checker.Check(path, new CheckOptions(), null, CancellationToken.None);
+        Assert.NotNull(first.Hash);
+        Assert.Null(await _checker.Recheck(path, first, new CheckOptions(), null, CancellationToken.None));
+
+        var when = File.GetLastWriteTimeUtc(path);
+        using (var f = new FileStream(path, FileMode.Open, FileAccess.ReadWrite))
+        {
+            f.Seek(f.Length / 2, SeekOrigin.Begin);
+            var b = f.ReadByte();
+            f.Seek(-1, SeekOrigin.Current);
+            f.WriteByte((byte)(b ^ 0x10));
+        }
+        File.SetLastWriteTimeUtc(path, when);
+        Assert.True(FileStamp.Of(path).Matches(first.Stamp));
+        var again = await _checker.Recheck(path, first, new CheckOptions(), null, CancellationToken.None);
+        Assert.NotNull(again);
+        Assert.Equal(Kinds.ContentsChanged, again.Issues[0].Kind);
+    }
+
+    [Fact]
     public async Task A_file_that_is_not_video_is_unreadable()
     {
         NeedFfmpeg();

@@ -60,9 +60,11 @@
           <div class="mh-field"><label>Stop a run after (minutes)</label><input type="number" min="0" name="MaxMinutesPerRun"><div class="mh-help">0 means no limit: the monthly run goes until every file is checked. With a limit, the next run carries on where it stopped.</div></div>
           <label class="mh-check"><input type="checkbox" name="PauseWhilePlaying"> Wait while anyone is watching something</label>
           <div class="mh-field"><label>Read speed limit for the damage check (MB/s)</label><input type="number" min="0" name="MaxReadMBps"><div class="mh-help">0 means no limit.</div></div>
-          <div class="mh-field"><label>Damage check sample spacing (MiB)</label><input type="number" min="1" name="ZeroSampleStepMiB"><div class="mh-help">A small read every this many MiB. Smaller finds more but reads more.</div></div>
+          <div class="mh-field"><label>Damage check sample spacing when checksums are off (MiB)</label><input type="number" min="1" name="ZeroSampleStepMiB"><div class="mh-help">A small read every this many MiB. Smaller finds more but reads more.</div></div>
+          <label class="mh-check"><input type="checkbox" name="KeepChecksums"> Keep a checksum of every file to catch bit rot</label>
+          <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">The first check reads each file in full (at the speed limit) and saves its checksum. When a file's size and date haven't changed, later checks only re-read it and compare the checksum, with no decode tests. Off: only a sample of each file is read.</div>
           <label class="mh-check"><input type="checkbox" name="DecodeTests"> Test that the first seconds and the last 20 seconds play</label>
-          <div class="mh-field"><label>Check unchanged files again after (days)</label><input type="number" min="0" name="RecheckDays"><div class="mh-help">Changed files are always checked again. 0 means never.</div></div>
+          <div class="mh-field"><label>Check unchanged files again after (days)</label><input type="number" min="0" name="RecheckDays"><div class="mh-help">Changed files are always checked again in full. Unchanged ones get the checksum compare. 0 means never.</div></div>
           <label class="mh-check"><input type="checkbox" name="AutoFixPixelShape"> Fix wrong pixel shapes during the scheduled run</label>
           <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Off: they are only listed, and fixed with the Fix button.</div>
           <div class="mh-field"><label>Backups</label>

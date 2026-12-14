@@ -20,6 +20,12 @@ namespace Emby.MediaHealth
         public int MaxReadMBps { get; set; } = 30;
 
         public int ZeroSampleStepMiB { get; set; } = 16;
+
+        /// <summary>
+        /// Read every file in full once and keep its checksum; unchanged files are later re-read and compared (no
+        /// decode tests) to catch bit rot. Off: only a sample is read for the damage check.
+        /// </summary>
+        public bool KeepChecksums { get; set; } = true;
         public bool DecodeTests { get; set; } = true;
 
         /// <summary>Unchanged files are checked again after this many days (0 = never).</summary>

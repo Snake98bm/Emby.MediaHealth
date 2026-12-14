@@ -6,7 +6,8 @@ An Emby plugin that checks movie and TV files for problems and fixes the ones it
 
 | Problem | How it is found | Fixed by the plugin? |
 |---|---|---|
-| Damaged copy (blocks of zeros) | a small read every 16 MiB (setting), widened at 1 MiB grain; one run of 4 MiB, 4 MiB in total, or 3 runs is flagged | No: replace the file |
+| Contents changed but size and date didn't (bit rot, bad disk or copy) | XXH64 checksum saved on the first full read, compared on later checks | No: replace from a good copy |
+| Damaged copy (blocks of zeros) | every 64 KiB block during the full read (or, with checksums off, a small read every 16 MiB); one run of 4 MiB, 4 MiB in total, or 3 runs of 1 MiB+ is flagged | No: replace the file |
 | Can't be opened, no video, empty, missing | ffprobe | No |
 | Start or end won't play (cut-short download) | decodes 6 s at the start and 6 s from 20 s before the end | No: replace the file |
 | Wrong pixel shape (squished on a Roku) | the H.264/HEVC header's sample aspect ratio (ffmpeg `trace_headers`) against the container's | **Yes**, by stream copy, no re-encode |
@@ -15,7 +16,10 @@ An Emby plugin that checks movie and TV files for problems and fixes the ones it
 | Matched to a title from another year | the nearest folder named like `Title (1986)` against Emby's year (the show's year for episodes) | No: use Identify in Emby |
 | Very short / very low bitrate | under 2 minutes / under 250 kbit/s | No |
 
-Checks only read the files. Reads for the damage check are capped (30 MB/s by default), and a run waits while anyone is
+Checks only read the files. With **Keep a checksum of every file** (on by default) the first check reads each file in
+full and saves its checksum; that works on any storage, not only ones with their own checksums (like ZFS). A file whose
+size and date are unchanged is later only re-read and compared, with no decode tests; a changed file gets every check
+again and a new checksum. Reads for the damage check are capped (30 MB/s by default), and a run waits while anyone is
 playing something. A run goes until every due file is checked, unless a time limit is set; the next run then carries on. Changed files are checked again;
 unchanged ones after 90 days.
 

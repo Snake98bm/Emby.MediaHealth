@@ -52,6 +52,9 @@ namespace Emby.MediaHealth.Core
     {
         public long ZeroStepBytes { get; set; } = 16 * ZeroScan.MiB;
         public bool DecodeTests { get; set; } = true;
+
+        /// <summary>Read the whole file: a checksum for later bit-rot checks, and every block of zeros.</summary>
+        public bool FullRead { get; set; } = true;
         public TimeSpan ToolTimeout { get; set; } = TimeSpan.FromMinutes(3);
     }
 
@@ -129,14 +132,44 @@ namespace Emby.MediaHealth.Core
                 foreach (var i in Metadata.Size(size, duration, true, path)) Add(i);
             }
 
-            using (var s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.RandomAccess))
-                Add(ZeroScan.Judge(ZeroScan.Find(s, size, options.ZeroStepBytes, limiter, ct), size));
+            if (options.FullRead)
+            {
+                using (var s = OpenSequential(path))
+                {
+                    var (hash, zeros) = FullPass.Read(s, limiter, ct);
+                    result.Hash = hash;
+                    Add(ZeroScan.Judge(zeros, size));
+                }
+            }
+            else
+            {
+                using (var s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.RandomAccess))
+                    Add(ZeroScan.Judge(ZeroScan.Find(s, size, options.ZeroStepBytes, limiter, ct), size));
+            }
 
             if (video != null && options.DecodeTests)
             {
                 Add(await DecodeTest(path, 0, false, options.ToolTimeout, ct).ConfigureAwait(false));
                 if (duration > 60) Add(await DecodeTest(path, duration - 20, true, options.ToolTimeout, ct).ConfigureAwait(false));
             }
+            return result;
+        }
+
+        private static FileStream OpenSequential(string path) =>
+            new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1024 * 1024, FileOptions.SequentialScan);
+
+        /// <summary>
+        /// For a file whose size and date are unchanged since it was checked: only its checksum is read again. Null
+        /// when it still matches; otherwise the file is checked in full and marked as changed.
+        /// </summary>
+        public async Task<FileResult> Recheck(string path, FileResult previous, CheckOptions options, ReadLimiter limiter, CancellationToken ct)
+        {
+            string hash;
+            using (var s = OpenSequential(path)) hash = FullPass.Read(s, limiter, ct).Hash;
+            if (string.Equals(hash, previous.Hash, StringComparison.OrdinalIgnoreCase)) return null;
+            var result = await Check(path, options, limiter, ct).ConfigureAwait(false);
+            result.Issues.Insert(0, new Issue(Kinds.ContentsChanged,
+                $"checksum {hash} no longer matches {previous.Hash} from {previous.CheckedUtc.ToLocalTime():d MMM yyyy}; size and date are unchanged"));
             return result;
         }
 

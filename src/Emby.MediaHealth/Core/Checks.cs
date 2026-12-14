@@ -27,6 +27,7 @@ namespace Emby.MediaHealth.Core
     public static class Kinds
     {
         public const string Zeroed = "zeroed";
+        public const string ContentsChanged = "contents_changed";
         public const string Unreadable = "unreadable";
         public const string Missing = "missing";
         public const string ZeroByte = "zero_byte";
@@ -43,6 +44,8 @@ namespace Emby.MediaHealth.Core
 
         public static readonly IReadOnlyList<(string Kind, string Title, string Fix)> All = new[]
         {
+            (ContentsChanged, "Contents changed but size and date didn't (possible bit rot)",
+                "The file's checksum no longer matches the one saved when it was first checked. Replace it from a good copy and check the disk's health."),
             (Zeroed, "Damaged: blocks of zeros", "Replace the file with a new copy."),
             (Unreadable, "Can't be opened", "Replace the file, or remux it if only the header is bad."),
             (Missing, "File missing", "The file Emby lists is gone. Rescan the library or put the file back."),

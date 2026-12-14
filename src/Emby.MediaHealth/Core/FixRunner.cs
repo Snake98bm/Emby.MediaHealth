@@ -78,7 +78,9 @@ namespace Emby.MediaHealth.Core
                 if (state.Results.TryGetValue(path, out var r))
                 {
                     r.Issues = r.Issues.Where(i => i.Kind != Kinds.SarMismatch && i.Kind != Kinds.SarOdd).ToList();
-                    r.Stamp = FileStamp.Of(path);
+                    // The file is new now: the next run checks it in full and saves its new checksum.
+                    r.Stamp = null;
+                    r.Hash = null;
                 }
                 return null;
             }
