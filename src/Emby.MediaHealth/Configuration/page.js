@@ -2,8 +2,8 @@ define(['loading'], function (loading) {
     'use strict';
 
     var pluginId = '27febe6d-0e83-4dcd-a564-2cecaf4780c2';
-    var bools = ['CheckMovies', 'CheckEpisodes', 'PauseWhilePlaying', 'DecodeTests', 'AutoFixPixelShape', 'KeepChecksums'];
-    var ints = ['MaxMinutesPerRun', 'MaxReadMBps', 'ZeroSampleStepMiB', 'RecheckDays', 'KeepBackupDays', 'KeepLogDays'];
+    var bools = ['CheckMovies', 'CheckEpisodes', 'PauseWhilePlaying', 'DecodeTests', 'AutoFixPixelShape', 'KeepChecksums', 'AutoTrimSilentTail', 'AutoUpdate', 'RestartForUpdate', 'UpdateToBeta'];
+    var ints = ['MaxMinutesPerRun', 'MaxReadMBps', 'ZeroSampleStepMiB', 'RecheckDays', 'KeepBackupDays', 'KeepLogDays', 'SilentBelowDb'];
     var texts = ['OnlyPathContains', 'BackupMode', 'BackupFolder'];
 
     function api() { return globalThis.ApiClient || window.ApiClient; }
@@ -28,6 +28,7 @@ define(['loading'], function (loading) {
 
     return function (view) {
         var timer = null;
+        var updateTimer = null;
         function el(id) { return view.querySelector('#' + id); }
 
         function draw(r) {
@@ -70,9 +71,9 @@ define(['loading'], function (loading) {
                     h('button', { type: 'button', class: 'mh-btn mh-primary', text: 'Fix ticked files', onclick: function () {
                         var paths = Array.prototype.map.call(table.querySelectorAll('input[data-path]:checked'), function (c) { return c.getAttribute('data-path'); });
                         if (!paths.length) return;
-                        post('MediaHealth/Fix', { Paths: paths.join('\n') }).then(draw);
+                        post('MediaHealth/Fix', { Paths: paths.join('\n'), Kind: g.Kind }).then(draw);
                     } }),
-                    h('span', { class: 'mh-help', text: 'Rewrites the pixel shape with a stream copy (no re-encode), with a backup.' })
+                    h('span', { class: 'mh-help', text: g.FixNote || '' })
                 ]) : null;
                 box.appendChild(h('details', { class: 'mh-group', open: groups.length <= 3 }, [
                     h('summary', { text: g.Title + ' (' + g.Items.length + ')' }),
@@ -102,6 +103,26 @@ define(['loading'], function (loading) {
             return getJson('MediaHealth/Results', { IncludeIgnored: el('mhShowIgnored').checked }).then(draw, function (e) {
                 el('mhStatus').textContent = 'Could not load the results: ' + (e && e.status ? e.status : e);
             });
+        }
+
+        function drawUpdate(u) {
+            el('mhVersion').textContent = u.Version ? 'v' + u.Version : '';
+            var box = el('mhUpdate');
+            box.textContent = u.Text || '';
+            box.style.borderColor = u.Level === 'Failed' ? '#d05050' : u.Level === 'Warning' ? 'var(--mh-warn)' : '';
+            el('mhUpdateCheck').disabled = u.Running;
+            var install = el('mhUpdateInstall');
+            install.style.display = u.Available && !u.Running ? '' : 'none';
+            install.textContent = 'Install v' + (u.Available || '') + ' now';
+            var notes = el('mhUpdateNotes');
+            notes.style.display = u.ReleaseUrl ? '' : 'none';
+            if (u.ReleaseUrl) notes.setAttribute('href', u.ReleaseUrl);
+            clearTimeout(updateTimer);
+            if (u.Running) updateTimer = setTimeout(loadUpdate, 4000);
+        }
+
+        function loadUpdate() {
+            return getJson('MediaHealth/Update').then(drawUpdate, function () { el('mhUpdate').textContent = 'Could not load the update status.'; });
         }
 
         function loadSettings() {
@@ -139,8 +160,10 @@ define(['loading'], function (loading) {
         el('mhRun').addEventListener('click', function () { post('MediaHealth/Run', {}).then(draw); });
         el('mhRefresh').addEventListener('click', refresh);
         el('mhShowIgnored').addEventListener('change', refresh);
+        el('mhUpdateCheck').addEventListener('click', function () { post('MediaHealth/Update', { Install: false }).then(drawUpdate); });
+        el('mhUpdateInstall').addEventListener('click', function () { post('MediaHealth/Update', { Install: true }).then(drawUpdate); });
 
-        view.addEventListener('viewshow', function () { loadSettings(); refresh(); });
-        view.addEventListener('viewhide', function () { clearTimeout(timer); });
+        view.addEventListener('viewshow', function () { loadSettings(); refresh(); loadUpdate(); });
+        view.addEventListener('viewhide', function () { clearTimeout(timer); clearTimeout(updateTimer); });
     };
 });

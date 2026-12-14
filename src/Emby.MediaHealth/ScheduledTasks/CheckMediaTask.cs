@@ -18,8 +18,8 @@ using MediaBrowser.Model.Tasks;
 namespace Emby.MediaHealth.ScheduledTasks
 {
     /// <summary>
-    /// Checks every movie and episode file (new and changed ones first, then ones due a re-check) and, when
-    /// "Fix wrong pixel shapes during the scheduled run" is on, fixes the pixel shape with a backup.
+    /// Checks every movie and episode file (new and changed ones first, then ones due a re-check) and, when the
+    /// "during the scheduled run" settings are on, fixes pixel shapes and trims silent ends, with backups.
     /// </summary>
     public class CheckMediaTask : IScheduledTask
     {
@@ -45,7 +45,7 @@ namespace Emby.MediaHealth.ScheduledTasks
 
         public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => new[]
         {
-            // Monthly (Brad, Dec 14 2026: not every night). Emby has no monthly trigger, so every 30 days.
+            // Monthly, not every night: a full check reads every file. Emby has no monthly trigger, so every 30 days.
             new TaskTriggerInfo { Type = TaskTriggerInfo.TriggerInterval, IntervalTicks = TimeSpan.FromDays(30).Ticks }
         };
 
@@ -94,9 +94,12 @@ namespace Emby.MediaHealth.ScheduledTasks
             log.Info($"MediaHealth: {items.Count} files in the library, {due.Count} to check now");
 
             var checker = new Checker(FfmpegRunner.FromEmby(_ffmpeg), _json);
-            var fixer = new FixRunner(checker, new SarFixer(FfmpegRunner.FromEmby(_ffmpeg), checker), log);
+            var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
+            var fixer = new FixRunner(checker, new SarFixer(ffmpeg, checker), log, new TailTrimmer(ffmpeg, checker))
+            { SilentBelowDb = cfg.SilentBelowDb, Unattended = true };
+            var auto = (cfg.AutoFixPixelShape ? FixWhat.PixelShape : FixWhat.None) | (cfg.AutoTrimSilentTail ? FixWhat.SilentTail : FixWhat.None);
             var limiter = new ReadLimiter(() => (long)Math.Max(0, cfg.MaxReadMBps) * 1000 * 1000);
-            var options = new CheckOptions { ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums };
+            var options = new CheckOptions { ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb };
             var summary = new RunSummary { LogFile = log.FileName };
             var lastSave = DateTime.UtcNow;
 
@@ -159,9 +162,10 @@ namespace Emby.MediaHealth.ScheduledTasks
                     log.Info($"{item.Path}: " + string.Join("; ", r.Issues.Select(i => $"{Kinds.Title(i.Kind)} ({i.Detail})")));
                 }
 
-                if (cfg.AutoFixPixelShape && FixRunner.IsFixable(r.Issues.Where(i => !state.IsIgnored(item.Path, i.Kind))))
+                var fixNow = auto & FixRunner.For(r.Issues.Where(i => !state.IsIgnored(item.Path, i.Kind)));
+                if (fixNow != FixWhat.None)
                 {
-                    var why = await fixer.Fix(item.Path, state, s => Save(plugin, s), plugin.Backups, cfg.BackupFolder, TimeSpan.FromMinutes(3), ct).ConfigureAwait(false);
+                    var why = await fixer.Fix(item.Path, state, s => Save(plugin, s), plugin.Backups, cfg.BackupFolder, TimeSpan.FromMinutes(3), ct, fixNow).ConfigureAwait(false);
                     if (why == null) summary.Fixed++;
                     else { summary.FixFailed++; log.Warn($"Not fixed {item.Path}: {why}"); }
                 }

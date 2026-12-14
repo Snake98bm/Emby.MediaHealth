@@ -22,12 +22,42 @@ namespace Emby.MediaHealth
     {
     }
 
-    [Route("/MediaHealth/Fix", "POST", Summary = "Fixes the pixel shape of these files", IsHidden = true)]
+    [Route("/MediaHealth/Fix", "POST", Summary = "Fixes these files", IsHidden = true)]
     [Authenticated(Roles = "Admin")]
     public class StartFix : IReturn<ResultsDto>
     {
         /// <summary>Paths, one per line.</summary>
         public string Paths { get; set; }
+
+        /// <summary>The kind of finding to fix (the group the button is under).</summary>
+        public string Kind { get; set; }
+    }
+
+    [Route("/MediaHealth/Update", "GET", Summary = "The plugin's update status", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class GetUpdate : IReturn<UpdateDto>
+    {
+    }
+
+    [Route("/MediaHealth/Update", "POST", Summary = "Checks for a newer release, or installs it", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class StartUpdate : IReturn<UpdateDto>
+    {
+        public bool Install { get; set; }
+    }
+
+    public class UpdateDto
+    {
+        public string Version { get; set; }
+        public string Text { get; set; }
+
+        /// <summary>None, Succeeded, Warning or Failed.</summary>
+        public string Level { get; set; }
+
+        /// <summary>The version an Install now button would install, or null.</summary>
+        public string Available { get; set; }
+        public string ReleaseUrl { get; set; }
+        public bool Running { get; set; }
     }
 
     [Route("/MediaHealth/Restore", "POST", Summary = "Restores these backups", IsHidden = true)]
@@ -63,6 +93,9 @@ namespace Emby.MediaHealth
         public string Kind { get; set; }
         public string Title { get; set; }
         public string Fix { get; set; }
+
+        /// <summary>What the Fix button does for this kind; null when the plugin can't fix it.</summary>
+        public string FixNote { get; set; }
         public List<FindingDto> Items { get; set; }
     }
 
@@ -110,9 +143,11 @@ namespace Emby.MediaHealth
             var paths = Lines(request.Paths);
             var state = Plugin.State.Load();
             // Only files on the list: the paths come from the browser.
-            var known = paths.Where(p => state.Results.ContainsKey(p)).ToList();
+            var what = FixRunner.For(request.Kind ?? "");
+            if (what == FixWhat.None) return Build(false, "Nothing to fix: that kind of finding has no fix here.");
+            var known = paths.Where(p => state.Results.TryGetValue(p, out var r) && r.Issues.Any(i => FixRunner.For(i.Kind) == what)).ToList();
             if (known.Count == 0) return Build(false, "Nothing to fix: none of those files are on the list. Click Refresh.");
-            Plugin.QueueFixes(known);
+            Plugin.QueueFixes(known.Select(p => new KeyValuePair<string, FixWhat>(p, what)));
             _tasks.QueueIfNotRunning<FixMediaTask>();
             return Build(false, $"Fixing {known.Count} file{(known.Count == 1 ? "" : "s")}, started at {DateTime.Now:HH:mm}.");
         }
@@ -136,6 +171,41 @@ namespace Emby.MediaHealth
             if (!request.Undo) state.Ignored.Add(key);
             Plugin.State.Save(state);
             return Build(false, request.Undo ? "Back on the list." : "Marked as fine.");
+        }
+
+        public object Get(GetUpdate request) => UpdateStatus(null);
+
+        public object Post(StartUpdate request)
+        {
+            if (IsRunning<UpdateTask>()) return UpdateStatus(null);
+            if (request.Install) Plugin.NoteUpdateInstallClick();
+            _tasks.QueueIfNotRunning<UpdateTask>();
+            return UpdateStatus(request.Install ? "Installing the newest release…" : "Checking GitHub for a newer release…");
+        }
+
+        private UpdateDto UpdateStatus(string started)
+        {
+            var dto = new UpdateDto { Version = Plugin.VersionText, Level = UpdateLevel.None.ToString() };
+            try
+            {
+                var state = Plugin.UpdateStore.Load();
+                dto.ReleaseUrl = state.ReleaseUrl;
+                dto.Running = started != null || IsRunning<UpdateTask>();
+                if (dto.Running)
+                {
+                    dto.Text = started ?? UpdateTask.Live ?? "Checking for updates…";
+                    return dto;
+                }
+                var (text, level, available) = Updater.Describe(state, PluginVersion.Parse(Plugin.VersionText), Plugin.Configuration.AutoUpdate);
+                dto.Text = text;
+                dto.Level = level.ToString();
+                dto.Available = available;
+            }
+            catch (Exception ex)
+            {
+                dto.Text = "Update status unavailable: " + ex.Message;
+            }
+            return dto;
         }
 
         private static List<string> Lines(string text) =>
@@ -164,6 +234,7 @@ namespace Emby.MediaHealth
                     Kind = g.Key,
                     Title = Kinds.Title(g.Key),
                     Fix = Kinds.Fix(g.Key),
+                    FixNote = Kinds.FixNote(g.Key),
                     Items = g.OrderBy(x => x.Path, StringComparer.OrdinalIgnoreCase).Select(x => new FindingDto
                     {
                         Path = x.Path,
@@ -172,7 +243,7 @@ namespace Emby.MediaHealth
                         Detail = x.Issue.Detail,
                         SizeGiB = Math.Round((x.Result.Stamp?.Size ?? 0) / 1073741824.0, 1),
                         Ignored = x.Ignored,
-                        CanFix = (g.Key == Kinds.SarMismatch || g.Key == Kinds.SarOdd) && !state.IsRestored(x.Path)
+                        CanFix = Kinds.CanFix(g.Key) && !state.IsRestored(x.Path)
                     }).ToList()
                 }).ToList();
 

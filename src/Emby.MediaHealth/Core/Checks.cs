@@ -35,6 +35,9 @@ namespace Emby.MediaHealth.Core
         public const string DecodeStart = "decode_start";
         public const string TruncatedEnd = "truncated_end";
         public const string DecodeErrors = "decode_errors";
+        public const string AudioTailSilent = "audio_tail_silent";
+        public const string AudioTailSound = "audio_tail_sound";
+        public const string TestTimeout = "test_timeout";
         public const string SarMismatch = "sar_mismatch";
         public const string SarOdd = "sar_odd";
         public const string DarOdd = "dar_odd";
@@ -54,13 +57,27 @@ namespace Emby.MediaHealth.Core
             (DecodeStart, "Start won't play", "Replace the file, or try a remux (ffmpeg -c copy)."),
             (TruncatedEnd, "End won't play (likely cut short)", "Play the last minutes. Replace the file if the end is missing."),
             (DecodeErrors, "Picture errors near start or end", "Watch that spot. Replace the file if it glitches."),
+            (AudioTailSound, "Sound carries on after the picture ends",
+                "Play the last minutes. If the film isn't over when the picture stops, replace the file. If it is only music over a still picture, mark it as fine."),
+            (AudioTailSilent, "Silent sound runs on after the picture ends",
+                "Trim the silent end off (stream copy, no re-encode). The file then ends where the picture ends."),
             (SarMismatch, "Pixel shape disagrees (can squish on Roku)", "Remux and set the pixel shape (h264_metadata or hevc_metadata bsf), no re-encode."),
             (SarOdd, "Pixel shape almost but not exactly square", "Remux with the pixel shape set to 1:1, no re-encode."),
             (DarOdd, "Unusual picture shape", "Check it plays the right shape. Fix the pixel shape by remux if not."),
             (YearMismatch, "Matched to a title from another year", "Use Identify in Emby with the right title and year."),
             (VeryShort, "Very short", "Likely a sample or a partial file. Replace it."),
             (LowBitrate, "Very low bitrate", "Poor quality or partial. Consider replacing it."),
+            (TestTimeout, "A play test ran out of time (not a sign of damage)", "Nothing needed: the file or the disk was slow. It is tested again at the next check."),
         };
+
+        /// <summary>The kinds the plugin can fix itself, with a backup.</summary>
+        public static bool CanFix(string kind) => kind == SarMismatch || kind == SarOdd || kind == AudioTailSilent;
+
+        /// <summary>What the Fix button under a group of this kind does.</summary>
+        public static string FixNote(string kind) =>
+            kind == AudioTailSilent ? "Cuts the file where the picture ends (stream copy, no re-encode), with a backup. The end is checked for silence again first."
+            : CanFix(kind) ? "Rewrites the pixel shape with a stream copy (no re-encode), with a backup."
+            : null;
 
         public static int Order(string kind)
         {
@@ -171,10 +188,13 @@ namespace Emby.MediaHealth.Core
             var total = regions.Sum(r => r.End - r.Start);
             var longest = regions.Max(r => r.End - r.Start);
             if (longest < FlagRun && total < FlagTotal && regions.Count < FlagRuns) return null;
-            var where = string.Join(", ", regions.Take(6).Select(r => (r.Start * 100.0 / size).ToString("0.0", CultureInfo.InvariantCulture) + "%"));
+            string At((long Start, long End) r) =>
+                (r.Start * 100.0 / size).ToString("0.0", CultureInfo.InvariantCulture) + "%" + (r.End >= size && r.End - r.Start >= FlagRun ? " to the end of the file" : "");
+            var where = string.Join(", ", regions.Take(6).Select(At));
             return new Issue(Kinds.Zeroed, string.Format(CultureInfo.InvariantCulture,
-                "zeros found in {0} place{1} (sampled), at least {2:0.0} MiB, longest {3:0.0} MiB; at {4}{5}",
-                regions.Count, regions.Count == 1 ? "" : "s", total / (double)MiB, longest / (double)MiB, where, regions.Count > 6 ? " ..." : ""));
+                "zeros in {0} place{1}, at least {2:0.0} MiB in all ({3:0.0}% of the file), longest {4:0.0} MiB; at {5}{6}",
+                regions.Count, regions.Count == 1 ? "" : "s", total / (double)MiB, total * 100.0 / size, longest / (double)MiB, where,
+                regions.Count > 6 ? " ..." : ""));
         }
     }
 
@@ -249,16 +269,21 @@ namespace Emby.MediaHealth.Core
             return w > 0 && h > 0 ? new Ratio(w, h) : (Ratio?)null;
         }
 
+        /// <summary>A value a hair off square (19999:20000, 481:480): never meant, always safe to set to 1:1.</summary>
+        public static bool NearlySquare(Ratio r) => !r.IsOne && Math.Abs(r.Value - 1) < 0.01;
+
+        /// <summary>One finding per file: the two values disagree, or they agree on a value a hair off square.</summary>
         public static IEnumerable<Issue> Judge(Ratio? container, Ratio? bitstream, int width, int height)
         {
             var c = container ?? new Ratio(1, 1);
+            var target = SarFixer.Target(container, bitstream, out var sure);
+            var fix = target == null ? "" : sure ? $"; the fix sets both to {target}" : $"; more than 1% apart, so check which is right by eye (the Fix button sets both to {target})";
             if (bitstream.HasValue && !bitstream.Value.Equals(c))
                 yield return new Issue(Kinds.SarMismatch, string.Format(CultureInfo.InvariantCulture,
-                    "file says pixel shape {0}, the video itself says {1} ({2:0.00}% apart)", c, bitstream.Value,
-                    Math.Abs(c.Value / bitstream.Value.Value - 1) * 100));
-            foreach (var (which, r) in new[] { ("file", (Ratio?)c), ("video", bitstream) })
-                if (r.HasValue && !r.Value.IsOne && Math.Abs(r.Value.Value - 1) < 0.01)
-                    yield return new Issue(Kinds.SarOdd, $"{which} pixel shape {r.Value} is almost but not exactly 1:1");
+                    "file says pixel shape {0}, the video itself says {1} ({2:0.00}% apart){3}", c, bitstream.Value,
+                    Math.Abs(c.Value / bitstream.Value.Value - 1) * 100, fix));
+            else if (NearlySquare(c))
+                yield return new Issue(Kinds.SarOdd, $"pixel shape {c} is almost but not exactly 1:1{fix}");
             if (width > 0 && height > 0)
             {
                 var dar = width * c.Value / height;
@@ -277,7 +302,9 @@ namespace Emby.MediaHealth.Core
         private static readonly Regex Benign = new Regex(
             @"co located POCs|reference picture|non-existing PPS|no frame!|missing picture|Could not find ref|mmco: unref|" +
             @"decode_slice_header|concealing|Last message repeated|Invalid NAL unit size|error while decoding MB|" +
-            @"top block unavailable|left block unavailable|SEI type|Application provided invalid",
+            @"top block unavailable|left block unavailable|SEI type|Application provided invalid|" +
+            // Old AVIs: MP3 audio that starts mid-frame, and a first picture that is not a keyframe. They play.
+            @"Header missing|first frame is no keyframe",
             RegexOptions.Compiled);
 
         public static int Frames(string progress)

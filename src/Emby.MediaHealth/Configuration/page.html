@@ -31,13 +31,13 @@
         #mediaHealthPage .mh-help { opacity: .7; font-size: .9em; margin-top: .25em; }
       </style>
       <div class="mh-head">
-        <h2 style="margin:0">MediaHealth</h2>
+        <h2 style="margin:0">MediaHealth <span id="mhVersion" class="mh-help" style="font-weight:400"></span></h2>
         <div class="mh-buttons">
           <button is="emby-button" type="button" class="mh-btn mh-primary" id="mhRun">Check now</button>
           <button is="emby-button" type="button" class="mh-btn" id="mhRefresh">Refresh</button>
         </div>
       </div>
-      <p class="mh-lead">Checks movie and TV files for damaged blocks, files that won't play at the start or end, a wrong pixel shape (the kind that squishes the picture on a Roku), and matches to a title from another year. Checks only read the files. A wrong pixel shape can be fixed with a backup, without re-encoding.</p>
+      <p class="mh-lead">Checks movie and TV files for damaged blocks, files that won't play at the start or end, a wrong pixel shape (the kind that squishes the picture on a Roku), and matches to a title from another year. Checks only read the files. Two things can be fixed with a backup, without re-encoding: a wrong pixel shape, and silent sound that runs on after the picture ends.</p>
       <div class="mh-status" id="mhStatus">Loading…</div>
       <div class="mh-tabs" role="tablist">
         <button type="button" class="mh-tab" data-tab="problems" aria-selected="true">Problems</button>
@@ -67,11 +67,27 @@
           <div class="mh-field"><label>Check unchanged files again after (days)</label><input type="number" min="0" name="RecheckDays"><div class="mh-help">Changed files are always checked again in full. Unchanged ones get the checksum compare. 0 means never.</div></div>
           <label class="mh-check"><input type="checkbox" name="AutoFixPixelShape"> Fix wrong pixel shapes during the scheduled run</label>
           <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Off: they are only listed, and fixed with the Fix button.</div>
+          <label class="mh-check"><input type="checkbox" name="AutoTrimSilentTail"> Trim silent sound that runs on after the picture ends during the scheduled run</label>
+          <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Off: those files are only listed, and trimmed with the Fix button. The file is cut where the picture ends. Sound that isn't silent is never trimmed.</div>
+          <div class="mh-field"><label>Counts as silent at or below (dB)</label><input type="number" max="0" name="SilentBelowDb"><div class="mh-help">The loudest sample after the picture ends, over every audio track. -50 is quieter than room noise; digital silence is about -91. Closer to 0 trims more.</div></div>
           <div class="mh-field"><label>Backups</label>
             <select name="BackupMode"><option value="NextToOriginal">Next to the original (.mediahealth.bak)</option><option value="BackupFolder">In a backup folder</option><option value="None">No backup</option></select></div>
           <div class="mh-field"><label>Backup folder</label><input type="text" name="BackupFolder"></div>
           <div class="mh-field"><label>Keep backups for (days)</label><input type="number" min="0" name="KeepBackupDays"><div class="mh-help">0 means keep them until deleted by hand.</div></div>
           <div class="mh-field"><label>Keep run logs for (days)</label><input type="number" min="1" name="KeepLogDays"></div>
+          <h3>Updates</h3>
+          <div class="mh-status" id="mhUpdate">Loading…</div>
+          <div class="mh-buttons">
+            <button is="emby-button" type="button" class="mh-btn" id="mhUpdateCheck">Check for updates now</button>
+            <button is="emby-button" type="button" class="mh-btn mh-primary" id="mhUpdateInstall" style="display:none">Install now</button>
+            <a id="mhUpdateNotes" class="button-link" target="_blank" rel="noopener" style="display:none">Release notes</a>
+          </div>
+          <label class="mh-check"><input type="checkbox" name="AutoUpdate"> Install updates automatically</label>
+          <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Checks GitHub once a day (5 AM) and puts a newer release in the plugins folder. It starts working when Emby restarts. Off: updates are only installed with Install now.</div>
+          <label class="mh-check"><input type="checkbox" name="RestartForUpdate"> Restart Emby after an update is installed</label>
+          <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Only when nothing is playing, recording or running, and only with automatic installs on. It waits up to 4 hours for a quiet moment.</div>
+          <label class="mh-check"><input type="checkbox" name="UpdateToBeta"> Update to beta versions</label>
+          <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Beta versions come out before a normal release and may have rough edges.</div>
           <button is="emby-button" type="submit" class="mh-btn mh-primary">Save</button> <span id="mhSaved"></span>
         </form>
       </div>

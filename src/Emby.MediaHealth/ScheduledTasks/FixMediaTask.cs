@@ -27,7 +27,7 @@ namespace Emby.MediaHealth.ScheduledTasks
 
         public string Name => "Fix or restore chosen media";
         public string Key => "MediaHealthFix";
-        public string Description => "Fixes the pixel shape of the files chosen on the MediaHealth page, or restores their backups.";
+        public string Description => "Fixes the files chosen on the MediaHealth page (pixel shape, silent sound after the picture ends), or restores their backups.";
         public string Category => "MediaHealth";
 
         public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => Array.Empty<TaskTriggerInfo>();
@@ -62,13 +62,16 @@ namespace Emby.MediaHealth.ScheduledTasks
                     plugin.State.Save(state);
 
                     var checker = new Checker(FfmpegRunner.FromEmby(_ffmpeg), _json);
-                    var runner = new FixRunner(checker, new SarFixer(FfmpegRunner.FromEmby(_ffmpeg), checker), log);
+                    var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
+                    var runner = new FixRunner(checker, new SarFixer(ffmpeg, checker), log, new TailTrimmer(ffmpeg, checker))
+                    { SilentBelowDb = plugin.Configuration.SilentBelowDb };
                     var n = 0;
-                    foreach (var path in fixes)
+                    foreach (var fix in fixes)
                     {
+                        var path = fix.Key;
                         if (cancellationToken.IsCancellationRequested) break;
                         var why = await runner.Fix(path, state, s => { plugin.State.Save(s); return true; }, plugin.Backups,
-                            plugin.Configuration.BackupFolder, TimeSpan.FromMinutes(3), cancellationToken).ConfigureAwait(false);
+                            plugin.Configuration.BackupFolder, TimeSpan.FromMinutes(3), cancellationToken, fix.Value).ConfigureAwait(false);
                         if (why == null) ok++;
                         else { failed++; log.Warn($"Not fixed {path}: {why}"); }
                         progress.Report(100.0 * ++n / fixes.Count);

@@ -28,11 +28,15 @@ namespace Emby.MediaHealth.Core
         }
 
         public int Count(string type) => streams?.Count(s => s.codec_type == type) ?? 0;
+
+        /// <summary>The file's first timestamp (usually 0).</summary>
+        public double Start => double.TryParse(format?.start_time, NumberStyles.Float, CultureInfo.InvariantCulture, out var s) ? s : 0;
     }
 
     public class ProbeFormat
     {
         public string duration { get; set; }
+        public string start_time { get; set; }
         public string format_name { get; set; }
     }
 
@@ -45,7 +49,24 @@ namespace Emby.MediaHealth.Core
         public int height { get; set; }
         public string sample_aspect_ratio { get; set; }
         public string duration { get; set; }
+        public string start_time { get; set; }
         public Dictionary<string, int> disposition { get; set; }
+        public Dictionary<string, string> tags { get; set; }
+
+        /// <summary>How long this track is: its own duration, or Matroska's DURATION tag; null when the file doesn't say.</summary>
+        public double? Length
+        {
+            get
+            {
+                var d = AudioTail.ParseDuration(duration);
+                if (d.HasValue || tags == null) return d;
+                foreach (var kv in tags)
+                    if (kv.Key.StartsWith("DURATION", StringComparison.OrdinalIgnoreCase) && (d = AudioTail.ParseDuration(kv.Value)).HasValue) return d;
+                return null;
+            }
+        }
+
+        public double Start => double.TryParse(start_time, NumberStyles.Float, CultureInfo.InvariantCulture, out var s) ? s : 0;
     }
 
     public class CheckOptions
@@ -56,6 +77,9 @@ namespace Emby.MediaHealth.Core
         /// <summary>Read the whole file: a checksum for later bit-rot checks, and every block of zeros.</summary>
         public bool FullRead { get; set; } = true;
         public TimeSpan ToolTimeout { get; set; } = TimeSpan.FromMinutes(3);
+
+        /// <summary>Sound after the picture ends counts as silent at or below this peak, in dB.</summary>
+        public double SilentBelowDb { get; set; } = -50;
     }
 
     /// <summary>Runs every check on one file. Reads only; never changes it.</summary>
@@ -147,13 +171,22 @@ namespace Emby.MediaHealth.Core
                     Add(ZeroScan.Judge(ZeroScan.Find(s, size, options.ZeroStepBytes, limiter, ct), size));
             }
 
+            // Many files list a longer length than their picture has because the sound runs on past it (Finding Nemo,
+            // Alien in the Dec 2026 scan). That is not a cut-short file: it gets its own finding, and the end test
+            // below starts from the picture's own end.
+            TailInfo tail = null;
+            if (video != null)
+            {
+                tail = await FindTail(path, probe, options.ToolTimeout, ct).ConfigureAwait(false);
+                if (tail != null)
+                    Add(AudioTail.Judge(tail, await TailPeakDb(path, probe, tail.VideoEnd, options.ToolTimeout, ct).ConfigureAwait(false), options.SilentBelowDb));
+            }
+
             if (video != null && options.DecodeTests)
             {
-                Add(await DecodeTest(path, 0, false, options.ToolTimeout, ct).ConfigureAwait(false));
-                // The end test starts 20 s before the picture's own end: many files list a longer length because their
-                // audio runs on past the picture, which is not damage (Finding Nemo, Alien in the Dec 2026 scan).
-                var videoEnd = double.TryParse(video.duration, NumberStyles.Float, CultureInfo.InvariantCulture, out var vd) && vd > 0 ? Math.Min(vd, duration) : duration;
-                if (videoEnd > 60) Add(await DecodeTest(path, videoEnd - 20, true, options.ToolTimeout, ct).ConfigureAwait(false));
+                Add(await StartTest(path, video, duration, options.ToolTimeout, ct).ConfigureAwait(false));
+                var videoEnd = (tail?.VideoEnd ?? Math.Min(video.Start + (video.Length ?? duration), probe.Start + duration)) - probe.Start;
+                if (videoEnd > 60) Add(await DecodeTest(path, videoEnd - 20, 6, true, options.ToolTimeout, ct).ConfigureAwait(false));
             }
             return result;
         }
@@ -176,16 +209,142 @@ namespace Emby.MediaHealth.Core
             return result;
         }
 
-        private async Task<Issue> DecodeTest(string path, double start, bool atEnd, TimeSpan timeout, CancellationToken ct)
+        /// <summary>
+        /// The first seconds. Some MP4s give no picture in a 6-second test from 0:00 and play fine (Aladdin, Jaws in
+        /// the Dec 2026 scan), so before it is called damage the test is tried again over 30 seconds, and then a
+        /// minute in: a file that plays there is listed to look at, not as "won't play".
+        /// </summary>
+        private async Task<Issue> StartTest(string path, ProbeStream video, double duration, TimeSpan timeout, CancellationToken ct)
+        {
+            var from = Math.Max(0, video.Start);
+            var first = await DecodeTest(path, from, 6, false, timeout, ct).ConfigureAwait(false);
+            if (first == null || first.Kind != Kinds.DecodeStart) return first;
+            var longer = await DecodeTest(path, from, 30, false, timeout, ct).ConfigureAwait(false);
+            if (longer == null || longer.Kind != Kinds.DecodeStart) return longer;
+            if (duration > 180)
+            {
+                var later = await DecodeTest(path, from + 60, 6, false, timeout, ct).ConfigureAwait(false);
+                if (later == null)
+                    return new Issue(Kinds.DecodeErrors, "no picture in a test of the first 30 s, but it plays from 1 minute in: press play from the start to check");
+            }
+            return first;
+        }
+
+        private async Task<Issue> DecodeTest(string path, double start, int seconds, bool atEnd, TimeSpan timeout, CancellationToken ct)
         {
             var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(new List<string>
             {
                 "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", start.ToString("0.00", CultureInfo.InvariantCulture),
-                "-i", path, "-t", "6", "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-progress", "pipe:1", "-"
+                "-i", path, "-t", seconds.ToString(CultureInfo.InvariantCulture), "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-progress", "pipe:1", "-"
             }, t), timeout, ct).ConfigureAwait(false);
-            // Too slow is not damage (a 17 GB file over a busy share): noted as picture errors to look at, not as cut short.
-            if (r == null) return new Issue(Kinds.DecodeErrors, (atEnd ? "last 20 s" : "first seconds") + ": the decode test took too long, check by playing it");
+            // Too slow is not damage (a 17 GB file over a busy share): it gets its own "ran out of time" finding.
+            if (r == null) return new Issue(Kinds.TestTimeout, (atEnd ? "last 20 s" : "first seconds") + ": the play test took longer than " + AudioTail.Span(timeout.TotalSeconds));
             return Decode.Judge(atEnd, r.ExitCode, r.StdOut, r.StdErr);
+        }
+
+        // ---- sound that runs on after the picture
+
+        /// <summary>Per stream, where the last packet read ends. <paramref name="seconds"/> 0 reads to the end of the file.</summary>
+        private async Task<Dictionary<int, double>> PacketEnds(string path, double from, double seconds, string streams, TimeSpan timeout, CancellationToken ct)
+        {
+            var interval = Math.Max(0, from).ToString("0.00", CultureInfo.InvariantCulture) + "%" + (seconds > 0 ? "+" + seconds.ToString("0", CultureInfo.InvariantCulture) : "");
+            var args = new List<string> { "-v", "error", "-read_intervals", interval };
+            if (streams != null) { args.Add("-select_streams"); args.Add(streams); }
+            args.AddRange(new[] { "-show_entries", "packet=stream_index,pts_time,duration_time", "-of", "csv=p=0", path });
+            var r = await WithTimeout(t => _ffmpeg.RunFfprobe(args, t), timeout, ct).ConfigureAwait(false);
+            return r == null || !r.Success ? null : AudioTail.PacketEnds(r.StdOut);
+        }
+
+        /// <summary>
+        /// Where the picture and the sound really end, read from the packets themselves (the lengths a file lists can
+        /// be stale). Null when the sound doesn't run on past the picture by <see cref="AudioTail.MinSeconds"/> or
+        /// more, or it can't be told. Reads only small pieces of the file.
+        /// </summary>
+        public async Task<TailInfo> FindTail(string path, Probe probe, TimeSpan timeout, CancellationToken ct)
+        {
+            var video = probe?.MainVideo;
+            var audio = probe?.streams.Where(s => s.codec_type == "audio").Select(s => s.index).ToList();
+            if (video == null || audio == null || audio.Count == 0 || probe.Duration < 60) return null;
+            var end = probe.Start + probe.Duration;
+            // The usual case, with nothing more to read: the file says its picture runs to the end.
+            var listed = video.Length.HasValue ? video.Start + video.Length.Value : (double?)null;
+            if (listed.HasValue && end - listed.Value < AudioTail.MinSeconds) return null;
+
+            var last = await PacketEnds(path, end - 30, 0, null, timeout, ct).ConfigureAwait(false);
+            if (last == null) return null;
+            var audioEnds = last.Where(kv => audio.Contains(kv.Key)).Select(kv => kv.Value).ToList();
+            // No sound in the last half minute: something else (a subtitle, a chapter) makes the file look longer.
+            if (audioEnds.Count == 0) return null;
+            var audioEnd = audioEnds.Max();
+
+            double? videoEnd = last.TryGetValue(video.index, out var v) ? v : (double?)null;
+            if (videoEnd == null && listed.HasValue)
+            {
+                var near = await PacketEnds(path, listed.Value - 10, 30, "v:0", timeout, ct).ConfigureAwait(false);
+                // Still picture 15 s after the listed end: the listed length is wrong, so look for the real end instead.
+                if (near != null && near.TryGetValue(video.index, out v) && v < listed.Value + 15) videoEnd = v;
+            }
+            if (videoEnd == null) videoEnd = await SearchVideoEnd(path, video.index, end - 30, timeout, ct).ConfigureAwait(false);
+            if (videoEnd == null) return null;
+
+            var tail = new TailInfo { VideoEnd = videoEnd.Value, AudioEnd = audioEnd };
+            return tail.Length >= AudioTail.MinSeconds ? tail : null;
+        }
+
+        /// <summary>Where the picture of a file ends, when it runs into the file's last half minute (a trimmed copy's does).</summary>
+        public async Task<double?> VideoEnd(string path, Probe probe, TimeSpan timeout, CancellationToken ct)
+        {
+            var video = probe?.MainVideo;
+            if (video == null) return null;
+            var last = await PacketEnds(path, probe.Start + probe.Duration - 30, 0, "v:0", timeout, ct).ConfigureAwait(false);
+            return last != null && last.TryGetValue(video.index, out var v) ? v : (double?)null;
+        }
+
+        /// <summary>Halves its way to the last picture when the file doesn't say where it is: a dozen small reads.</summary>
+        private async Task<double?> SearchVideoEnd(string path, int videoIndex, double noPictureFrom, TimeSpan timeout, CancellationToken ct)
+        {
+            double lo = 0, hi = noPictureFrom;
+            double? best = null;
+            for (var i = 0; i < 16 && hi - lo > 20; i++)
+            {
+                var mid = (lo + hi) / 2;
+                var ends = await PacketEnds(path, mid, 5, "v:0", timeout, ct).ConfigureAwait(false);
+                if (ends == null) return null;
+                // A seek past the last picture lands on the last pictures there are, so "picture here" means at or after mid.
+                if (ends.TryGetValue(videoIndex, out var v) && v >= mid - 1) { lo = mid; best = v; }
+                else
+                {
+                    hi = mid;
+                    if (ends.TryGetValue(videoIndex, out v) && (best == null || v > best)) best = v;
+                }
+            }
+            var final = await PacketEnds(path, lo, hi - lo + 10, "v:0", timeout, ct).ConfigureAwait(false);
+            if (final != null && final.TryGetValue(videoIndex, out var f) && (best == null || f > best)) best = f;
+            return best;
+        }
+
+        /// <summary>
+        /// The loudest sample after <paramref name="from"/> (the picture's end) over every audio track, in dB (ffmpeg's volumedetect). Null
+        /// when any track couldn't be measured: then the end is never taken for silent.
+        /// </summary>
+        public async Task<double?> TailPeakDb(string path, Probe probe, double from, TimeSpan timeout, CancellationToken ct)
+        {
+            var tracks = probe.Count("audio");
+            if (tracks == 0) return null;
+            var peak = double.NegativeInfinity;
+            for (var n = 0; n < tracks; n++)
+            {
+                var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(new List<string>
+                {
+                    "-nostdin", "-hide_banner", "-ss", Math.Max(0, from + AudioTail.GraceSeconds - probe.Start).ToString("0.000", CultureInfo.InvariantCulture), "-i", path,
+                    "-map", "0:a:" + n.ToString(CultureInfo.InvariantCulture), "-vn", "-sn", "-dn", "-af", "volumedetect", "-f", "null", "-"
+                }, t), timeout, ct).ConfigureAwait(false);
+                if (r == null || !r.Success) return null;
+                var db = AudioTail.PeakDb(r.StdErr);
+                if (db == null) return null;
+                peak = Math.Max(peak, db.Value);
+            }
+            return peak;
         }
 
         /// <returns>null when it ran out of time (the tool is stopped).</returns>

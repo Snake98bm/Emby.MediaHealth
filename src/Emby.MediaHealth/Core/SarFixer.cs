@@ -26,18 +26,30 @@ namespace Emby.MediaHealth.Core
         }
 
         /// <summary>
-        /// The pixel shape the file should have: the container's when only the video disagrees with it (the Kranks
-        /// case), 1:1 when the value is a hair off square. Null when there is nothing this can fix safely.
+        /// The pixel shape the file should have, or null when there is nothing to fix.
+        /// <list type="bullet">
+        /// <item>Either value a hair off square (Kranks: 19999:20000 in the video, 1:1 in the file) → 1:1.</item>
+        /// <item>Two values within 1% of each other that are not square (319:359 and 8:9) → the simpler fraction.</item>
+        /// <item>Two values further apart → the file's, which most players use; <paramref name="sure"/> is false,
+        /// because which of the two is right can only be seen by eye.</item>
+        /// </list>
         /// </summary>
-        public static Ratio? Target(Ratio? container, Ratio? inside)
+        public static Ratio? Target(Ratio? container, Ratio? inside, out bool sure)
         {
+            sure = true;
             var c = container ?? new Ratio(1, 1);
-            bool NearlySquare(Ratio r) => !r.IsOne && Math.Abs(r.Value - 1) < 0.01;
-            if (NearlySquare(c)) return new Ratio(1, 1);
-            if (inside.HasValue && NearlySquare(inside.Value) && c.IsOne) return c;
-            if (inside.HasValue && !inside.Value.Equals(c)) return c;
-            return null;
+            if (!inside.HasValue || inside.Value.Equals(c)) return Aspect.NearlySquare(c) ? new Ratio(1, 1) : (Ratio?)null;
+            var i = inside.Value;
+            if (Math.Abs(c.Value / i.Value - 1) < 0.01)
+            {
+                if (c.IsOne || i.IsOne || Aspect.NearlySquare(c) || Aspect.NearlySquare(i)) return new Ratio(1, 1);
+                return i.Den < c.Den || (i.Den == c.Den && i.Num < c.Num) ? i : c;
+            }
+            sure = false;
+            return c;
         }
+
+        public static Ratio? Target(Ratio? container, Ratio? inside) => Target(container, inside, out _);
 
         /// <summary>Why this file can't be fixed here, or null.</summary>
         public static string CannotFix(string path, string codec)

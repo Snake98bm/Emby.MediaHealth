@@ -107,6 +107,113 @@ public sealed class FfmpegTests : IDisposable
             await _checker.BitstreamSar(path, "h264", TimeSpan.FromMinutes(1), CancellationToken.None)));
     }
 
+    /// <summary>A file whose sound runs on after its picture: silent (padding) or a tone.</summary>
+    private async Task<string> MakeWithTail(string name, int pictureSeconds, int tailSeconds, bool silent, string ext = ".mkv", bool secondTrackWithSound = false)
+    {
+        var path = Path.Combine(_dir, name + ext);
+        var audio = silent ? $"sine=duration={pictureSeconds},apad=pad_dur={tailSeconds}" : $"sine=duration={pictureSeconds + tailSeconds}";
+        var args = new List<string> { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", $"testsrc2=size=320x180:rate=24:duration={pictureSeconds}",
+            "-f", "lavfi", "-i", audio };
+        if (secondTrackWithSound) args.AddRange(new[] { "-f", "lavfi", "-i", $"sine=frequency=300:duration={pictureSeconds + tailSeconds}", "-map", "0:v", "-map", "1:a", "-map", "2:a" });
+        args.AddRange(new[] { "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", path });
+        var r = await _runner.RunFfmpeg(args, CancellationToken.None);
+        Assert.True(r.Success, r.StdErr);
+        return path;
+    }
+
+    private FixRunner Fixer() => new(_checker, new SarFixer(_runner, _checker), new NullLog(), new TailTrimmer(_runner, _checker));
+
+    [Theory]
+    [InlineData(".mkv")]
+    [InlineData(".mp4")]
+    public async Task Silent_sound_after_the_picture_is_found_and_trimmed_with_a_backup(string ext)
+    {
+        NeedFfmpeg();
+        var path = await MakeWithTail("silent", 130, 25, true, ext);
+        var r = await _checker.Check(path, new CheckOptions(), null, CancellationToken.None);
+        var issue = Assert.Single(r.Issues);
+        Assert.Equal(Kinds.AudioTailSilent, issue.Kind);
+        Assert.Contains("the picture ends at 0:02:10, the sound runs on for 25 s after it, all of it silent", issue.Detail);
+        var before = File.ReadAllBytes(path);
+
+        var state = new HealthState();
+        state.Results[path] = r;
+        Assert.Null(await Fixer().Fix(path, state, _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None, FixWhat.SilentTail));
+
+        var after = await _checker.Check(path, new CheckOptions(), null, CancellationToken.None);
+        Assert.Empty(after.Issues);
+        Assert.InRange(after.DurationSeconds, 129.5, 131);
+        var backup = Assert.Single(state.Backups);
+        Assert.Equal(before, File.ReadAllBytes(backup.BackupPath));
+        Assert.Contains("Trimmed 25 s of silent sound", Assert.Single(backup.Changes));
+        Assert.Empty(state.Results[path].Issues);
+        Assert.DoesNotContain(Directory.GetFiles(_dir), f => f.Contains(".mediahealth-"));
+
+        // Restore puts the long file back, and it is then left alone.
+        Assert.Null(FixRunner.Restore(state, backup.BackupPath, new NullLog()));
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.NotNull(await Fixer().Fix(path, state, _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Sound_after_the_picture_is_listed_and_never_trimmed()
+    {
+        NeedFfmpeg();
+        var path = await MakeWithTail("sound", 130, 25, false);
+        var r = await _checker.Check(path, new CheckOptions(), null, CancellationToken.None);
+        Assert.Equal(Kinds.AudioTailSound, Assert.Single(r.Issues).Kind);
+        var before = File.ReadAllBytes(path);
+
+        var state = new HealthState();
+        var why = await Fixer().Fix(path, state, _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None, FixWhat.SilentTail);
+        Assert.Contains("isn't silent", why);
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Empty(state.Backups);
+    }
+
+    [Fact]
+    public async Task One_track_with_sound_after_the_picture_keeps_the_whole_file()
+    {
+        NeedFfmpeg();
+        // The first track is silent after the picture, the second (a commentary, another language) is not.
+        var path = await MakeWithTail("mixed", 130, 25, true, ".mkv", secondTrackWithSound: true);
+        var r = await _checker.Check(path, new CheckOptions(), null, CancellationToken.None);
+        Assert.Equal(Kinds.AudioTailSound, Assert.Single(r.Issues).Kind);
+        Assert.Contains("isn't silent", await Fixer().Fix(path, new HealthState(), _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None, FixWhat.SilentTail));
+    }
+
+    [Fact]
+    public async Task The_picture_end_is_found_when_the_file_does_not_list_track_lengths()
+    {
+        NeedFfmpeg();
+        var path = await MakeWithTail("nolengths", 150, 45, true);
+        var probe = await _checker.ProbeFile(path, TimeSpan.FromMinutes(1), CancellationToken.None);
+        // As in a file muxed without statistics tags: nothing says how long the picture is.
+        foreach (var s in probe.streams) { s.tags = null; s.duration = null; }
+        var tail = await _checker.FindTail(path, probe, TimeSpan.FromMinutes(1), CancellationToken.None);
+        Assert.NotNull(tail);
+        Assert.InRange(tail.VideoEnd, 149.5, 150.5);
+        Assert.InRange(tail.Length, 44, 46);
+    }
+
+    [Fact]
+    public async Task A_silent_end_and_a_wrong_pixel_shape_are_both_fixed_with_one_backup_of_the_original()
+    {
+        NeedFfmpeg();
+        var plain = await MakeWithTail("both", 130, 25, true);
+        var path = Path.Combine(_dir, "both-bad.mkv");
+        var made = await _runner.RunFfmpeg(new List<string> { "-nostdin", "-v", "error", "-y", "-i", plain, "-c", "copy", "-bsf:v", "h264_metadata=sample_aspect_ratio=481/480", "-aspect", "16:9", path }, CancellationToken.None);
+        Assert.True(made.Success, made.StdErr);
+        var r = await _checker.Check(path, new CheckOptions(), null, CancellationToken.None);
+        Assert.Equal(FixWhat.All, FixRunner.For(r.Issues));
+        var before = File.ReadAllBytes(path);
+
+        var state = new HealthState();
+        Assert.Null(await Fixer().Fix(path, state, _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None));
+        Assert.Empty((await _checker.Check(path, new CheckOptions(), null, CancellationToken.None)).Issues);
+        Assert.Equal(before, File.ReadAllBytes(Assert.Single(state.Backups).BackupPath));
+    }
+
     [Fact]
     public async Task A_cut_short_file_and_a_zeroed_file_are_found()
     {

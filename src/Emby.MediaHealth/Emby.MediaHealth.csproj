@@ -5,9 +5,9 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>Emby.MediaHealth</RootNamespace>
     <AssemblyName>Emby.MediaHealth</AssemblyName>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Authors>Snake98bm</Authors>
-    <Description>Emby plugin that checks movie and TV files for damage, wrong pixel shape and wrong matches.</Description>
+    <Description>Emby plugin that checks movie and TV files for damage, wrong pixel shape and wrong matches, and fixes what it safely can with backups.</Description>
     <EmbySdkVersion Condition="'$(EmbySdkVersion)' == ''">4.9.1.90</EmbySdkVersion>
   </PropertyGroup>
 
