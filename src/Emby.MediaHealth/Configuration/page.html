@@ -57,13 +57,13 @@
           <label class="mh-check"><input type="checkbox" name="CheckMovies"> Check movies</label>
           <label class="mh-check"><input type="checkbox" name="CheckEpisodes"> Check TV episodes</label>
           <div class="mh-field"><label>Only files whose path contains</label><input type="text" name="OnlyPathContains"><div class="mh-help">Leave empty for every file.</div></div>
-          <div class="mh-field"><label>Stop a run after (minutes)</label><input type="number" min="0" name="MaxMinutesPerRun"><div class="mh-help">The next run carries on where it stopped. 0 means no limit.</div></div>
+          <div class="mh-field"><label>Stop a run after (minutes)</label><input type="number" min="0" name="MaxMinutesPerRun"><div class="mh-help">0 means no limit: the monthly run goes until every file is checked. With a limit, the next run carries on where it stopped.</div></div>
           <label class="mh-check"><input type="checkbox" name="PauseWhilePlaying"> Wait while anyone is watching something</label>
           <div class="mh-field"><label>Read speed limit for the damage check (MB/s)</label><input type="number" min="0" name="MaxReadMBps"><div class="mh-help">0 means no limit.</div></div>
           <div class="mh-field"><label>Damage check sample spacing (MiB)</label><input type="number" min="1" name="ZeroSampleStepMiB"><div class="mh-help">A small read every this many MiB. Smaller finds more but reads more.</div></div>
           <label class="mh-check"><input type="checkbox" name="DecodeTests"> Test that the first seconds and the last 20 seconds play</label>
           <div class="mh-field"><label>Check unchanged files again after (days)</label><input type="number" min="0" name="RecheckDays"><div class="mh-help">Changed files are always checked again. 0 means never.</div></div>
-          <label class="mh-check"><input type="checkbox" name="AutoFixPixelShape"> Fix wrong pixel shapes during the nightly run</label>
+          <label class="mh-check"><input type="checkbox" name="AutoFixPixelShape"> Fix wrong pixel shapes during the scheduled run</label>
           <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Off: they are only listed, and fixed with the Fix button.</div>
           <div class="mh-field"><label>Backups</label>
             <select name="BackupMode"><option value="NextToOriginal">Next to the original (.mediahealth.bak)</option><option value="BackupFolder">In a backup folder</option><option value="None">No backup</option></select></div>

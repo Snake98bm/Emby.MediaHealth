@@ -10,8 +10,8 @@ namespace Emby.MediaHealth
         /// <summary>Only files whose path contains this (empty = all).</summary>
         public string OnlyPathContains { get; set; } = "";
 
-        /// <summary>A nightly run stops after this long and carries on the next night (0 = no limit).</summary>
-        public int MaxMinutesPerRun { get; set; } = 180;
+        /// <summary>A run stops after this long and the next run carries on (0 = no limit: the monthly run goes until done).</summary>
+        public int MaxMinutesPerRun { get; set; } = 0;
 
         /// <summary>Start no new file while anyone is playing something.</summary>
         public bool PauseWhilePlaying { get; set; } = true;
@@ -25,7 +25,7 @@ namespace Emby.MediaHealth
         /// <summary>Unchanged files are checked again after this many days (0 = never).</summary>
         public int RecheckDays { get; set; } = 90;
 
-        /// <summary>Fix wrong pixel shapes during the nightly run (otherwise only with the Fix button).</summary>
+        /// <summary>Fix wrong pixel shapes during the scheduled run (otherwise only with the Fix button).</summary>
         public bool AutoFixPixelShape { get; set; } = false;
 
         /// <summary>NextToOriginal, BackupFolder or None, as in SubRemover.</summary>

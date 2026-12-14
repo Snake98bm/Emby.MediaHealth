@@ -19,7 +19,7 @@ namespace Emby.MediaHealth.ScheduledTasks
 {
     /// <summary>
     /// Checks every movie and episode file (new and changed ones first, then ones due a re-check) and, when
-    /// "Fix wrong pixel shapes during the nightly run" is on, fixes the pixel shape with a backup.
+    /// "Fix wrong pixel shapes during the scheduled run" is on, fixes the pixel shape with a backup.
     /// </summary>
     public class CheckMediaTask : IScheduledTask
     {
@@ -45,7 +45,8 @@ namespace Emby.MediaHealth.ScheduledTasks
 
         public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => new[]
         {
-            new TaskTriggerInfo { Type = TaskTriggerInfo.TriggerDaily, TimeOfDayTicks = TimeSpan.FromHours(2).Ticks }
+            // Monthly (Brad, Dec 14 2026: not every night). Emby has no monthly trigger, so every 30 days.
+            new TaskTriggerInfo { Type = TaskTriggerInfo.TriggerInterval, IntervalTicks = TimeSpan.FromDays(30).Ticks }
         };
 
         /// <summary>Last run's one-line result, for the page.</summary>

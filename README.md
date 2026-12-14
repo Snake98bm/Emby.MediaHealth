@@ -16,7 +16,7 @@ An Emby plugin that checks movie and TV files for problems and fixes the ones it
 | Very short / very low bitrate | under 2 minutes / under 250 kbit/s | No |
 
 Checks only read the files. Reads for the damage check are capped (30 MB/s by default), and a run waits while anyone is
-playing something and stops after 3 hours (setting), carrying on the next night. Changed files are checked again;
+playing something. A run goes until every due file is checked, unless a time limit is set; the next run then carries on. Changed files are checked again;
 unchanged ones after 90 days.
 
 ## Fixes and backups
@@ -28,11 +28,11 @@ up at the next run. The Backups tab restores a file; a restored file is never fi
 than 30 days (setting) are deleted at the start of a run, and only come off the list once their file is really gone.
 Run logs (`MediaHealth-*.txt` in Emby's log folder) are kept 30 days.
 
-Fixes run only from the **Fix ticked files** button, unless **Fix wrong pixel shapes during the nightly run** is on.
+Fixes run only from the **Fix ticked files** button, unless **Fix wrong pixel shapes during the scheduled run** is on.
 
 ## Tasks
 
-- **Check media health**: daily at 2 AM.
+- **Check media health**: every 30 days (Emby has no monthly trigger; change it under Scheduled Tasks), and the Check now button.
 - **Fix or restore chosen media**: started by the page's buttons.
 
 ## Build
