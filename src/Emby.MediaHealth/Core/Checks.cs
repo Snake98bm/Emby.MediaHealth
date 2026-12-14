@@ -1,0 +1,341 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading;
+
+namespace Emby.MediaHealth.Core
+{
+    /// <summary>One problem found in one file.</summary>
+    public class Issue
+    {
+        public string Kind { get; set; }
+        public string Detail { get; set; }
+
+        public Issue() { }
+
+        public Issue(string kind, string detail)
+        {
+            Kind = kind;
+            Detail = detail;
+        }
+    }
+
+    /// <summary>The kinds of problem, in the order the results page lists them, with a title and a suggested fix.</summary>
+    public static class Kinds
+    {
+        public const string Zeroed = "zeroed";
+        public const string Unreadable = "unreadable";
+        public const string Missing = "missing";
+        public const string ZeroByte = "zero_byte";
+        public const string NoVideo = "no_video";
+        public const string DecodeStart = "decode_start";
+        public const string TruncatedEnd = "truncated_end";
+        public const string DecodeErrors = "decode_errors";
+        public const string SarMismatch = "sar_mismatch";
+        public const string SarOdd = "sar_odd";
+        public const string DarOdd = "dar_odd";
+        public const string YearMismatch = "year_mismatch";
+        public const string VeryShort = "very_short";
+        public const string LowBitrate = "low_bitrate";
+
+        public static readonly IReadOnlyList<(string Kind, string Title, string Fix)> All = new[]
+        {
+            (Zeroed, "Damaged: blocks of zeros", "Replace the file with a new copy."),
+            (Unreadable, "Can't be opened", "Replace the file, or remux it if only the header is bad."),
+            (Missing, "File missing", "The file Emby lists is gone. Rescan the library or put the file back."),
+            (ZeroByte, "Empty file", "Delete it and get the file again."),
+            (NoVideo, "No video stream", "Replace the file."),
+            (DecodeStart, "Start won't play", "Replace the file, or try a remux (ffmpeg -c copy)."),
+            (TruncatedEnd, "End won't play (likely cut short)", "Play the last minutes. Replace the file if the end is missing."),
+            (DecodeErrors, "Picture errors near start or end", "Watch that spot. Replace the file if it glitches."),
+            (SarMismatch, "Pixel shape disagrees (can squish on Roku)", "Remux and set the pixel shape (h264_metadata or hevc_metadata bsf), no re-encode."),
+            (SarOdd, "Pixel shape almost but not exactly square", "Remux with the pixel shape set to 1:1, no re-encode."),
+            (DarOdd, "Unusual picture shape", "Check it plays the right shape. Fix the pixel shape by remux if not."),
+            (YearMismatch, "Matched to a title from another year", "Use Identify in Emby with the right title and year."),
+            (VeryShort, "Very short", "Likely a sample or a partial file. Replace it."),
+            (LowBitrate, "Very low bitrate", "Poor quality or partial. Consider replacing it."),
+        };
+
+        public static int Order(string kind)
+        {
+            for (var i = 0; i < All.Count; i++) if (All[i].Kind == kind) return i;
+            return All.Count;
+        }
+
+        public static string Title(string kind) => All.FirstOrDefault(k => k.Kind == kind).Title ?? kind;
+
+        public static string Fix(string kind) => All.FirstOrDefault(k => k.Kind == kind).Fix ?? "";
+    }
+
+    /// <summary>Caps how fast the checks read from disk (bytes per second; 0 = no cap).</summary>
+    public sealed class ReadLimiter
+    {
+        private readonly Func<long> _bytesPerSecond;
+        private readonly Func<DateTime> _now;
+        private readonly Action<TimeSpan, CancellationToken> _sleep;
+        private DateTime _windowStart;
+        private long _windowBytes;
+
+        public ReadLimiter(Func<long> bytesPerSecond, Func<DateTime> now = null, Action<TimeSpan, CancellationToken> sleep = null)
+        {
+            _bytesPerSecond = bytesPerSecond;
+            _now = now ?? (() => DateTime.UtcNow);
+            _sleep = sleep ?? ((t, ct) => ct.WaitHandle.WaitOne(t));
+            _windowStart = _now();
+        }
+
+        public void Take(long bytes, CancellationToken ct)
+        {
+            var rate = _bytesPerSecond();
+            if (rate <= 0) return;
+            _windowBytes += bytes;
+            var due = TimeSpan.FromSeconds((double)_windowBytes / rate);
+            var spent = _now() - _windowStart;
+            if (due > spent) _sleep(due - spent, ct);
+            if (_now() - _windowStart > TimeSpan.FromSeconds(10))
+            {
+                _windowStart = _now();
+                _windowBytes = 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Finds blocks of zeros (damaged copies, like a download that was never filled in) by reading a small sample every
+    /// <c>step</c> bytes and widening each zero sample at 1 MiB grain.
+    /// </summary>
+    public static class ZeroScan
+    {
+        public const int Chunk = 64 * 1024;
+        public const long MiB = 1024 * 1024;
+        public const long FlagRun = 4 * MiB;
+        public const long FlagTotal = 4 * MiB;
+        public const int FlagRuns = 3;
+
+        public static List<(long Start, long End)> Find(Stream s, long size, long step, ReadLimiter limiter, CancellationToken ct)
+        {
+            var regions = new List<(long, long)>();
+            var buf = new byte[Chunk];
+
+            bool ZeroAt(long off)
+            {
+                ct.ThrowIfCancellationRequested();
+                s.Seek(off, SeekOrigin.Begin);
+                var n = ReadFull(s, buf);
+                limiter?.Take(n, ct);
+                if (n == 0) return false;
+                for (var i = 0; i < n; i++) if (buf[i] != 0) return false;
+                return true;
+            }
+
+            var offsets = new List<long>();
+            for (long off = 0; off < Math.Max(size - Chunk, 0); off += step) offsets.Add(off);
+            if (size > Chunk) offsets.Add(size - Chunk);
+            long lastEnd = -1;
+            foreach (var off in offsets)
+            {
+                if (off <= lastEnd || !ZeroAt(off)) continue;
+                var lo = off;
+                while (lo - MiB >= 0 && ZeroAt(lo - MiB)) lo -= MiB;
+                var hi = off;
+                while (hi + MiB < size && ZeroAt(hi + MiB)) hi += MiB;
+                hi = Math.Min(hi + Chunk, size);
+                lastEnd = hi;
+                regions.Add((lo, hi));
+            }
+            return regions;
+        }
+
+        private static int ReadFull(Stream s, byte[] buf)
+        {
+            var total = 0;
+            while (total < buf.Length)
+            {
+                var n = s.Read(buf, total, buf.Length - total);
+                if (n == 0) break;
+                total += n;
+            }
+            return total;
+        }
+
+        /// <summary>An issue when the zeros look like damage: one long run, a lot in total, or many runs.</summary>
+        public static Issue Judge(IList<(long Start, long End)> regions, long size)
+        {
+            if (regions == null || regions.Count == 0 || size <= 0) return null;
+            var total = regions.Sum(r => r.End - r.Start);
+            var longest = regions.Max(r => r.End - r.Start);
+            if (longest < FlagRun && total < FlagTotal && regions.Count < FlagRuns) return null;
+            var where = string.Join(", ", regions.Take(6).Select(r => (r.Start * 100.0 / size).ToString("0.0", CultureInfo.InvariantCulture) + "%"));
+            return new Issue(Kinds.Zeroed, string.Format(CultureInfo.InvariantCulture,
+                "zeros found in {0} place{1} (sampled), at least {2:0.0} MiB, longest {3:0.0} MiB; at {4}{5}",
+                regions.Count, regions.Count == 1 ? "" : "s", total / (double)MiB, longest / (double)MiB, where, regions.Count > 6 ? " ..." : ""));
+        }
+    }
+
+    /// <summary>Exact fraction for pixel shapes (sample aspect ratio).</summary>
+    public struct Ratio : IEquatable<Ratio>
+    {
+        public long Num { get; }
+        public long Den { get; }
+
+        public Ratio(long num, long den)
+        {
+            if (den == 0) throw new ArgumentException("zero denominator");
+            var g = Gcd(Math.Abs(num), Math.Abs(den));
+            if (g == 0) g = 1;
+            Num = num / g;
+            Den = den / g;
+        }
+
+        private static long Gcd(long a, long b) => b == 0 ? a : Gcd(b, a % b);
+
+        public double Value => (double)Num / Den;
+        public bool IsOne => Num == Den;
+        public bool Equals(Ratio other) => Num == other.Num && Den == other.Den;
+        public override bool Equals(object obj) => obj is Ratio r && Equals(r);
+        public override int GetHashCode() => unchecked((int)(Num * 397) ^ Den.GetHashCode());
+        public override string ToString() => Num + ":" + Den;
+
+        /// <summary>"16:15", "16/15"; null for missing, "0:1", "N/A".</summary>
+        public static Ratio? Parse(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return null;
+            var parts = s.Split(':', '/');
+            if (parts.Length != 2) return null;
+            if (!long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var a)) return null;
+            if (!long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var b)) return null;
+            if (a <= 0 || b <= 0) return null;
+            return new Ratio(a, b);
+        }
+    }
+
+    public static class Aspect
+    {
+        private static readonly Dictionary<int, (int, int)> Idc = new Dictionary<int, (int, int)>
+        {
+            [1] = (1, 1), [2] = (12, 11), [3] = (10, 11), [4] = (16, 11), [5] = (40, 33), [6] = (24, 11), [7] = (20, 11),
+            [8] = (32, 11), [9] = (80, 33), [10] = (18, 11), [11] = (15, 11), [12] = (64, 33), [13] = (160, 99),
+            [14] = (4, 3), [15] = (3, 2), [16] = (2, 1),
+        };
+
+        private static readonly Regex TraceField = new Regex(
+            @"\b(aspect_ratio_info_present_flag|aspect_ratio_idc|sar_width|sar_height)\s+[01]+ = (\d+)", RegexOptions.Compiled);
+
+        /// <summary>
+        /// The pixel shape written inside the H.264/HEVC sequence header, from ffmpeg's trace_headers output. ffprobe only
+        /// shows the container's value, which is how Christmas with the Kranks looked fine there but squished on a Roku.
+        /// </summary>
+        public static Ratio? FromTraceHeaders(string trace)
+        {
+            var vals = new Dictionary<string, int>();
+            foreach (Match m in TraceField.Matches(trace ?? ""))
+                if (!vals.ContainsKey(m.Groups[1].Value)) vals[m.Groups[1].Value] = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+            if (!vals.TryGetValue("aspect_ratio_info_present_flag", out var present) || present == 0) return null;
+            if (!vals.TryGetValue("aspect_ratio_idc", out var idc)) return null;
+            int w, h;
+            if (idc == 255)
+            {
+                vals.TryGetValue("sar_width", out w);
+                vals.TryGetValue("sar_height", out h);
+            }
+            else if (Idc.TryGetValue(idc, out var wh)) (w, h) = wh;
+            else return null;
+            return w > 0 && h > 0 ? new Ratio(w, h) : (Ratio?)null;
+        }
+
+        public static IEnumerable<Issue> Judge(Ratio? container, Ratio? bitstream, int width, int height)
+        {
+            var c = container ?? new Ratio(1, 1);
+            if (bitstream.HasValue && !bitstream.Value.Equals(c))
+                yield return new Issue(Kinds.SarMismatch, string.Format(CultureInfo.InvariantCulture,
+                    "file says pixel shape {0}, the video itself says {1} ({2:0.00}% apart)", c, bitstream.Value,
+                    Math.Abs(c.Value / bitstream.Value.Value - 1) * 100));
+            foreach (var (which, r) in new[] { ("file", (Ratio?)c), ("video", bitstream) })
+                if (r.HasValue && !r.Value.IsOne && Math.Abs(r.Value.Value - 1) < 0.01)
+                    yield return new Issue(Kinds.SarOdd, $"{which} pixel shape {r.Value} is almost but not exactly 1:1");
+            if (width > 0 && height > 0)
+            {
+                var dar = width * c.Value / height;
+                if (dar < 1.2 || dar > 2.8)
+                    yield return new Issue(Kinds.DarOdd, string.Format(CultureInfo.InvariantCulture,
+                        "picture shape {0:0.000} ({1}x{2}, pixel shape {3})", dar, width, height, c));
+            }
+        }
+    }
+
+    public static class Decode
+    {
+        private static readonly Regex FrameLine = new Regex(@"^frame=(\d+)", RegexOptions.Multiline | RegexOptions.Compiled);
+
+        // Messages ffmpeg prints after a seek into the middle of a group of pictures: normal, not damage.
+        private static readonly Regex Benign = new Regex(
+            @"co located POCs|reference picture|non-existing PPS|no frame!|missing picture|Could not find ref|mmco: unref|" +
+            @"decode_slice_header|concealing|Last message repeated|Invalid NAL unit size|error while decoding MB|" +
+            @"top block unavailable|left block unavailable|SEI type|Application provided invalid",
+            RegexOptions.Compiled);
+
+        public static int Frames(string progress)
+        {
+            var frames = 0;
+            foreach (Match m in FrameLine.Matches(progress ?? ""))
+                frames = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+            return frames;
+        }
+
+        public static List<string> RealErrors(string stderr) =>
+            (stderr ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !Benign.IsMatch(l)).Take(5).ToList();
+
+        /// <param name="atEnd">The test of the last seconds: no frames there means the end is missing.</param>
+        public static Issue Judge(bool atEnd, int exitCode, string progress, string stderr)
+        {
+            var frames = Frames(progress);
+            var errors = RealErrors(stderr);
+            var what = atEnd ? "last 20 s" : "first seconds";
+            var detail = $"{what}: {frames} frames decoded, exit {exitCode}" + (errors.Count > 0 ? ": " + string.Join("; ", errors) : "");
+            if (detail.Length > 300) detail = detail.Substring(0, 300);
+            if (frames == 0 || exitCode != 0) return new Issue(atEnd ? Kinds.TruncatedEnd : Kinds.DecodeStart, detail);
+            return errors.Count >= 3 ? new Issue(Kinds.DecodeErrors, detail) : null;
+        }
+    }
+
+    public static class Metadata
+    {
+        private static readonly Regex YearInName = new Regex(@"\((19\d\d|20\d\d)\)", RegexOptions.Compiled);
+
+        /// <summary>The year in the nearest folder named like "SpaceCamp (1986)", and that folder's name.</summary>
+        public static (int? Year, string Folder) FolderYear(string path)
+        {
+            var dir = Path.GetDirectoryName(path);
+            while (!string.IsNullOrEmpty(dir))
+            {
+                var name = Path.GetFileName(dir);
+                if (string.IsNullOrEmpty(name)) break;
+                var m = YearInName.Match(name);
+                if (m.Success) return (int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture), name);
+                dir = Path.GetDirectoryName(dir);
+            }
+            return (null, null);
+        }
+
+        /// <summary>Emby's year for the movie (or the show, for an episode) is more than a year off the folder's.</summary>
+        public static Issue Judge(string path, string matchedName, int? matchedYear)
+        {
+            var (folderYear, folder) = FolderYear(path);
+            if (folderYear == null || matchedYear == null || matchedYear <= 0) return null;
+            if (Math.Abs(folderYear.Value - matchedYear.Value) <= 1) return null;
+            return new Issue(Kinds.YearMismatch, $"folder \"{folder}\" but Emby has {matchedName} ({matchedYear})");
+        }
+
+        public static IEnumerable<Issue> Size(long bytes, double durationSeconds, bool hasVideo, string path)
+        {
+            if (!hasVideo || durationSeconds <= 0) yield break;
+            var kbps = bytes * 8 / durationSeconds / 1000;
+            if (kbps < 250) yield return new Issue(Kinds.LowBitrate, string.Format(CultureInfo.InvariantCulture, "{0:0} kbit/s overall", kbps));
+            if (durationSeconds < 120 && !Regex.IsMatch(path ?? "", "sample|trailer|extra|featurette", RegexOptions.IgnoreCase))
+                yield return new Issue(Kinds.VeryShort, string.Format(CultureInfo.InvariantCulture, "{0:0} s long", durationSeconds));
+        }
+    }
+}
