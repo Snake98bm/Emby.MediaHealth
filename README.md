@@ -1,0 +1,46 @@
+# MediaHealth for Emby
+
+An Emby plugin that checks movie and TV files for problems and fixes the ones it safely can.
+
+## What it checks
+
+| Problem | How it is found | Fixed by the plugin? |
+|---|---|---|
+| Damaged copy (blocks of zeros) | a small read every 16 MiB (setting), widened at 1 MiB grain; one run of 4 MiB, 4 MiB in total, or 3 runs is flagged | No: replace the file |
+| Can't be opened, no video, empty, missing | ffprobe | No |
+| Start or end won't play (cut-short download) | decodes 6 s at the start and 6 s from 20 s before the end | No: replace the file |
+| Wrong pixel shape (squished on a Roku) | the H.264/HEVC header's sample aspect ratio (ffmpeg `trace_headers`) against the container's | **Yes**, by stream copy, no re-encode |
+| Pixel shape a hair off square (19999:20000) | same | **Yes** |
+| Unusual picture shape | display aspect under 1.2 or over 2.8 | No: check by eye |
+| Matched to a title from another year | the nearest folder named like `Title (1986)` against Emby's year (the show's year for episodes) | No: use Identify in Emby |
+| Very short / very low bitrate | under 2 minutes / under 250 kbit/s | No |
+
+Checks only read the files. Reads for the damage check are capped (30 MB/s by default), and a run waits while anyone is
+playing something and stops after 3 hours (setting), carrying on the next night. Changed files are checked again;
+unchanged ones after 90 days.
+
+## Fixes and backups
+
+Fixes work like SubRemover's rewrites: the fixed copy is written next to the file (`.mediahealth-tmp`), checked
+(same tracks, same length, the new pixel shape in both the container and the video header), the original is backed up
+(`Movie.mkv.mediahealth.bak` next to it, or a backup folder), then the copy takes its place. A crash part-way is cleaned
+up at the next run. The Backups tab restores a file; a restored file is never fixed again automatically. Backups older
+than 30 days (setting) are deleted at the start of a run, and only come off the list once their file is really gone.
+Run logs (`MediaHealth-*.txt` in Emby's log folder) are kept 30 days.
+
+Fixes run only from the **Fix ticked files** button, unless **Fix wrong pixel shapes during the nightly run** is on.
+
+## Tasks
+
+- **Check media health**: daily at 2 AM.
+- **Fix or restore chosen media**: started by the page's buttons.
+
+## Build
+
+```
+dotnet build src/Emby.MediaHealth/Emby.MediaHealth.csproj -c Release
+dotnet test -c Release
+```
+
+The tests run real ffmpeg (on PATH, or `MEDIAHEALTH_FFMPEG_DIR`) on generated videos, including a Kranks-style file
+that is fixed and restored.
