@@ -235,6 +235,43 @@ public class ChecksTests
     }
 
     [Fact]
+    public void Reads_stop_in_the_middle_of_a_file_while_something_plays()
+    {
+        var now = new DateTime(2026, 1, 1);
+        var playing = 3;   // the first three looks say "playing"
+        var waits = 0;
+        var notes = new List<bool>();
+        var limiter = new ReadLimiter(() => 0, () => now, (t, ct) => { waits++; now += t; })
+        {
+            Hold = () => playing-- > 0,
+            HoldChanged = notes.Add
+        };
+        limiter.Take(1_000_000, CancellationToken.None);
+        Assert.Equal(3, waits);
+        Assert.Equal(new[] { true, false }, notes);
+        // Not asked again for a few seconds, then asked and free to go on.
+        limiter.Take(1_000_000, CancellationToken.None);
+        now += TimeSpan.FromSeconds(6);
+        limiter.Take(1_000_000, CancellationToken.None);
+        Assert.Equal(3, waits);
+    }
+
+    [Fact]
+    public void A_fix_is_held_to_the_read_cap_through_the_files_bitrate()
+    {
+        // 6 GiB over 2 hours is about 0.9 MB/s, so 30 MB/s is about 33.5 times playback speed.
+        Assert.Equal(new[] { "-readrate", "33.53" }, FfmpegArgs.ReadCap(6L * 1024 * 1024 * 1024, 7200, 30));
+        // Never slower than playback speed, and nothing when there is no cap or no length.
+        Assert.Equal(new[] { "-readrate", "1" }, FfmpegArgs.ReadCap(100_000_000_000, 100, 30));
+        Assert.Empty(FfmpegArgs.ReadCap(1000, 10, 0));
+        Assert.Empty(FfmpegArgs.ReadCap(1000, 0, 30));
+        Assert.Equal(new[] { "-y", "-readrate", "2", "-i", "in.mkv", "out.mkv" },
+            FfmpegArgs.WithReadCap(new[] { "-y", "-i", "in.mkv", "out.mkv" }, new[] { "-readrate", "2" }));
+        Assert.True(FfmpegArgs.ReadCapRefused("Unrecognized option 'readrate'."));
+        Assert.False(FfmpegArgs.ReadCapRefused("No such file or directory"));
+    }
+
+    [Fact]
     public void Decode_results()
     {
         Assert.Equal(Kinds.TruncatedEnd, Decode.Judge(true, 0, "frame=0\nprogress=end", "[matroska] File ended prematurely")!.Kind);

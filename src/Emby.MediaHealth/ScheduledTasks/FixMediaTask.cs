@@ -63,7 +63,8 @@ namespace Emby.MediaHealth.ScheduledTasks
 
                     var checker = new Checker(FfmpegRunner.FromEmby(_ffmpeg), _json);
                     var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
-                    var runner = new FixRunner(checker, new SarFixer(ffmpeg, checker), log, new TailTrimmer(ffmpeg, checker))
+                    Func<int> cap = () => plugin.Configuration.LimitFixSpeed ? plugin.Configuration.MaxReadMBps : 0;
+                    var runner = new FixRunner(checker, new SarFixer(ffmpeg, checker) { MaxReadMBps = cap }, log, new TailTrimmer(ffmpeg, checker) { MaxReadMBps = cap })
                     { SilentBelowDb = plugin.Configuration.SilentBelowDb };
                     var n = 0;
                     foreach (var fix in fixes)

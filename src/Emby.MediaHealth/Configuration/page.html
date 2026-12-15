@@ -59,7 +59,10 @@
           <div class="mh-field"><label>Only files whose path contains</label><input type="text" name="OnlyPathContains"><div class="mh-help">Leave empty for every file.</div></div>
           <div class="mh-field"><label>Stop a run after (minutes)</label><input type="number" min="0" name="MaxMinutesPerRun"><div class="mh-help">0 means no limit: the monthly run goes until every file is checked. With a limit, the next run carries on where it stopped.</div></div>
           <label class="mh-check"><input type="checkbox" name="PauseWhilePlaying"> Wait while anyone is watching something</label>
-          <div class="mh-field"><label>Read speed limit for the damage check (MB/s)</label><input type="number" min="0" name="MaxReadMBps"><div class="mh-help">0 means no limit.</div></div>
+          <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">No new file is started, and a file that is half read stops where it is, until nothing is playing.</div>
+          <div class="mh-field"><label>Read speed limit (MB/s)</label><input type="number" min="0" name="MaxReadMBps"><div class="mh-help">How fast the checks read a file. 0 means no limit.</div></div>
+          <label class="mh-check"><input type="checkbox" name="LimitFixSpeed"> Hold fixes to the read speed limit too</label>
+          <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">A fix copies the whole file. On: it reads at about the limit above, so it takes longer but leaves the disk free for playback. Off: as fast as the disk gives.</div>
           <div class="mh-field"><label>Damage check sample spacing when checksums are off (MiB)</label><input type="number" min="1" name="ZeroSampleStepMiB"><div class="mh-help">A small read every this many MiB. Smaller finds more but reads more.</div></div>
           <label class="mh-check"><input type="checkbox" name="KeepChecksums"> Keep a checksum of every file to catch bit rot</label>
           <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">The first check reads each file in full (at the speed limit) and saves its checksum. When a file's size and date haven't changed, later checks only re-read it and compare the checksum, with no decode tests. Off: only a sample of each file is read.</div>

@@ -121,7 +121,26 @@ public sealed class FfmpegTests : IDisposable
         return path;
     }
 
-    private FixRunner Fixer() => new(_checker, new SarFixer(_runner, _checker), new NullLog(), new TailTrimmer(_runner, _checker));
+    // With the read cap on (100 MB/s: far above these small files), so the real ffmpeg takes the -readrate option.
+    private FixRunner Fixer() => new(_checker, new SarFixer(_runner, _checker) { MaxReadMBps = () => 100 }, new NullLog(),
+        new TailTrimmer(_runner, _checker) { MaxReadMBps = () => 100 });
+
+    [Fact]
+    public async Task A_capped_fix_reads_no_faster_than_the_cap()
+    {
+        NeedFfmpeg();
+        var path = await Make("capped", 20, "h264_metadata=sample_aspect_ratio=19999/20000");
+        var size = new FileInfo(path).Length;
+        // A cap of 4 times playback speed for this file: 20 s of video takes about 5 s to copy.
+        var probe = await _checker.ProbeFile(path, TimeSpan.FromMinutes(1), CancellationToken.None);
+        var args = FfmpegArgs.WithReadCap(SarFixer.RemuxArgs(path, path + ".out.mkv", "h264", new Ratio(1, 1), 640, 360), new[] { "-readrate", "4" });
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var r = await _runner.RunFfmpeg(args, CancellationToken.None);
+        Assert.True(r.Success, r.StdErr);
+        Assert.InRange(clock.Elapsed.TotalSeconds, 3.5, 15);
+        Assert.NotEmpty(FfmpegArgs.ReadCap(size, probe.Duration, 1));
+    }
+
 
     [Theory]
     [InlineData(".mkv")]

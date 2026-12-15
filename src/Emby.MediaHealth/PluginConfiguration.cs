@@ -16,8 +16,11 @@ namespace Emby.MediaHealth
         /// <summary>Start no new file while anyone is playing something.</summary>
         public bool PauseWhilePlaying { get; set; } = true;
 
-        /// <summary>Cap on the sampled reads for the zero-block check, MB/s (0 = no cap).</summary>
+        /// <summary>Cap on how fast the checks read a file, MB/s (0 = no cap).</summary>
         public int MaxReadMBps { get; set; } = 30;
+
+        /// <summary>Fixes (pixel shape, trim) copy the file at no more than <see cref="MaxReadMBps"/> too.</summary>
+        public bool LimitFixSpeed { get; set; } = true;
 
         public int ZeroSampleStepMiB { get; set; } = 16;
 
