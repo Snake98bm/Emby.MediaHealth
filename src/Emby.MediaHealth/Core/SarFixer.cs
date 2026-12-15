@@ -32,7 +32,7 @@ namespace Emby.MediaHealth.Core
         /// The pixel shape the file should have, or null when there is nothing to fix.
         /// <list type="bullet">
         /// <item>Either value a hair off square (Kranks: 19999:20000 in the video, 1:1 in the file) → 1:1.</item>
-        /// <item>Two values within 1% of each other that are not square (319:359 and 8:9) → the simpler fraction.</item>
+        /// <item>Two values within 1% of each other that are not square (319:359 and 8:9) → nothing: the same shape, spelled twice.</item>
         /// <item>Two values further apart → the file's, which most players use; <paramref name="sure"/> is false,
         /// because which of the two is right can only be seen by eye.</item>
         /// </list>
@@ -46,7 +46,9 @@ namespace Emby.MediaHealth.Core
             if (Math.Abs(c.Value / i.Value - 1) < 0.01)
             {
                 if (c.IsOne || i.IsOne || Aspect.NearlySquare(c) || Aspect.NearlySquare(i)) return new Ratio(1, 1);
-                return i.Den < c.Den || (i.Den == c.Den && i.Num < c.Num) ? i : c;
+                // Two spellings of the same anamorphic shape (41:45 and 4320:4739 on DVD extras, 319:359 and 8:9):
+                // no player shows a difference, so there is nothing to fix.
+                return null;
             }
             sure = false;
             return c;

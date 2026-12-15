@@ -16,7 +16,7 @@ An Emby plugin that checks movie and TV files for problems and fixes the ones it
 | Pixel shape a hair off square (19999:20000, 481:480) | same | **Yes**, set to 1:1 |
 | Unusual picture shape | display aspect under 1.2 or over 2.8 | No: check by eye |
 | Matched to a title from another year | the nearest folder named like `Title (1986)` against Emby's year (the show's year for episodes) | No: use Identify in Emby |
-| Very short / very low bitrate | under 2 minutes / under 250 kbit/s | No |
+| Very short / very low bitrate | under 1 minute / under 250 kbit/s | No |
 
 Checks only read the files. With **Keep a checksum of every file** (on by default) the first check reads each file in
 full and saves its checksum; that works on any storage, not only ones with their own checksums (like ZFS). A file whose
@@ -31,7 +31,7 @@ unchanged ones after 90 days.
 Two fixes, both stream copies with no re-encode:
 
 - **Pixel shape.** A value a hair off square goes to 1:1. Two values within 1% of each other that are not square
-  (319:359 in the file, 8:9 in the video) go to the simpler one. Two values further apart are set to the file's, but
+  (41:45 in the file, 4320:4739 in the video) are the same shape spelled twice and are not listed at all. Two values further apart are set to the file's, but
   only from the Fix button after a look by eye, never during the scheduled run.
 - **Silent end.** When the sound runs on 5 seconds or more after the last picture and all of it is silent on every
   audio track, the file is cut where the picture ends. The silence is measured again right before the cut. An end
