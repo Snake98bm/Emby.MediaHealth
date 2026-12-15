@@ -1,0 +1,169 @@
+define(['loading'], function (loading) {
+    'use strict';
+
+    var pluginId = '27febe6d-0e83-4dcd-a564-2cecaf4780c2';
+    var bools = ['CheckMovies', 'CheckEpisodes', 'PauseWhilePlaying', 'DecodeTests', 'AutoFixPixelShape', 'KeepChecksums', 'AutoTrimSilentTail', 'AutoUpdate', 'RestartForUpdate', 'UpdateToBeta'];
+    var ints = ['MaxMinutesPerRun', 'MaxReadMBps', 'ZeroSampleStepMiB', 'RecheckDays', 'KeepBackupDays', 'KeepLogDays', 'SilentBelowDb'];
+    var texts = ['OnlyPathContains', 'BackupMode', 'BackupFolder'];
+
+    function api() { return globalThis.ApiClient || window.ApiClient; }
+    function getJson(path, query) { return api().getJSON(api().getUrl(path, query)); }
+    function post(path, body) {
+        return api().ajax({ type: 'POST', url: api().getUrl(path), data: JSON.stringify(body || {}), contentType: 'application/json', dataType: 'json' });
+    }
+
+    function h(tag, attrs, children) {
+        var e = document.createElement(tag);
+        Object.keys(attrs || {}).forEach(function (k) {
+            var v = attrs[k];
+            if (v == null || v === false) return;
+            if (k === 'text') e.textContent = v;
+            else if (k === 'class') e.className = v;
+            else if (k.slice(0, 2) === 'on') e.addEventListener(k.slice(2), v);
+            else e.setAttribute(k, v === true ? '' : v);
+        });
+        (children || []).forEach(function (c) { if (c != null) e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+        return e;
+    }
+
+    return function (view) {
+        var timer = null;
+        var updateTimer = null;
+        function el(id) { return view.querySelector('#' + id); }
+
+        function draw(r) {
+            var status = r.Status + ' ' + r.Checked + ' files checked so far, ' + r.WithProblems + ' with problems.';
+            if (r.FixStatus) status += ' Fixes: ' + r.FixStatus;
+            if (r.Message) status = r.Message + ' ' + status;
+            el('mhStatus').textContent = status;
+            el('mhRun').disabled = r.Running;
+            drawGroups(r.Groups || []);
+            drawBackups(r.Backups || []);
+            clearTimeout(timer);
+            if (r.Running) timer = setTimeout(refresh, 10000);
+        }
+
+        function itemLink(f) {
+            if (!f.ItemId) return h('span', { text: f.Name || f.Path });
+            return h('a', { href: '#!/item?id=' + f.ItemId + '&serverId=' + api().serverId(), class: 'button-link', text: f.Name || f.Path });
+        }
+
+        function drawGroups(groups) {
+            var box = el('mhGroups');
+            box.innerHTML = '';
+            if (!groups.length) { box.appendChild(h('p', { text: 'No problems found.' })); return; }
+            groups.forEach(function (g) {
+                var fixable = g.Items.some(function (f) { return f.CanFix; });
+                var rows = g.Items.map(function (f) {
+                    var tick = f.CanFix ? h('input', { type: 'checkbox', 'data-path': f.Path }) : null;
+                    var ignore = h('button', { type: 'button', class: 'mh-btn mh-small', text: f.Ignored ? 'Put back' : 'Mark as fine', onclick: function () {
+                        post('MediaHealth/Ignore', { Path: f.Path, Kind: g.Kind, Undo: f.Ignored }).then(draw);
+                    } });
+                    return h('tr', { class: f.Ignored ? 'mh-ignored' : '' }, [
+                        h('td', {}, [tick]),
+                        h('td', {}, [itemLink(f), h('div', { class: 'mh-path', text: f.Path + ' (' + f.SizeGiB + ' GiB)' })]),
+                        h('td', { text: f.Detail }),
+                        h('td', {}, [ignore])
+                    ]);
+                });
+                var table = h('table', {}, rows);
+                var buttons = fixable ? h('div', { class: 'mh-buttons', style: 'padding:0 1em' }, [
+                    h('button', { type: 'button', class: 'mh-btn mh-primary', text: 'Fix ticked files', onclick: function () {
+                        var paths = Array.prototype.map.call(table.querySelectorAll('input[data-path]:checked'), function (c) { return c.getAttribute('data-path'); });
+                        if (!paths.length) return;
+                        post('MediaHealth/Fix', { Paths: paths.join('\n'), Kind: g.Kind }).then(draw);
+                    } }),
+                    h('span', { class: 'mh-help', text: g.FixNote || '' })
+                ]) : null;
+                box.appendChild(h('details', { class: 'mh-group', open: groups.length <= 3 }, [
+                    h('summary', { text: g.Title + ' (' + g.Items.length + ')' }),
+                    h('div', { class: 'mh-fix', text: 'Suggested fix: ' + g.Fix }),
+                    buttons, table
+                ]));
+            });
+        }
+
+        function drawBackups(backups) {
+            var box = el('mhBackups');
+            box.innerHTML = '';
+            if (!backups.length) { box.appendChild(h('p', { text: 'No backups.' })); return; }
+            box.appendChild(h('table', {}, backups.map(function (b) {
+                return h('tr', {}, [
+                    h('td', {}, [h('div', { text: b.OriginalPath }), h('div', { class: 'mh-path', text: b.BackupPath })]),
+                    h('td', { text: b.Created }),
+                    h('td', { text: b.Changes }),
+                    h('td', {}, [h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Restore', onclick: function () {
+                        post('MediaHealth/Restore', { Backups: b.BackupPath }).then(draw);
+                    } })])
+                ]);
+            })));
+        }
+
+        function refresh() {
+            return getJson('MediaHealth/Results', { IncludeIgnored: el('mhShowIgnored').checked }).then(draw, function (e) {
+                el('mhStatus').textContent = 'Could not load the results: ' + (e && e.status ? e.status : e);
+            });
+        }
+
+        function drawUpdate(u) {
+            el('mhVersion').textContent = u.Version ? 'v' + u.Version : '';
+            var box = el('mhUpdate');
+            box.textContent = u.Text || '';
+            box.style.borderColor = u.Level === 'Failed' ? '#d05050' : u.Level === 'Warning' ? 'var(--mh-warn)' : '';
+            el('mhUpdateCheck').disabled = u.Running;
+            var install = el('mhUpdateInstall');
+            install.style.display = u.Available && !u.Running ? '' : 'none';
+            install.textContent = 'Install v' + (u.Available || '') + ' now';
+            var notes = el('mhUpdateNotes');
+            notes.style.display = u.ReleaseUrl ? '' : 'none';
+            if (u.ReleaseUrl) notes.setAttribute('href', u.ReleaseUrl);
+            clearTimeout(updateTimer);
+            if (u.Running) updateTimer = setTimeout(loadUpdate, 4000);
+        }
+
+        function loadUpdate() {
+            return getJson('MediaHealth/Update').then(drawUpdate, function () { el('mhUpdate').textContent = 'Could not load the update status.'; });
+        }
+
+        function loadSettings() {
+            api().getPluginConfiguration(pluginId).then(function (c) {
+                var f = el('mhSettings');
+                bools.forEach(function (k) { f.querySelector('[name=' + k + ']').checked = !!c[k]; });
+                ints.concat(texts).forEach(function (k) { f.querySelector('[name=' + k + ']').value = c[k] == null ? '' : c[k]; });
+            });
+        }
+
+        el('mhSettings').addEventListener('submit', function (e) {
+            e.preventDefault();
+            loading.show();
+            api().getPluginConfiguration(pluginId).then(function (c) {
+                var f = el('mhSettings');
+                bools.forEach(function (k) { c[k] = f.querySelector('[name=' + k + ']').checked; });
+                ints.forEach(function (k) { c[k] = parseInt(f.querySelector('[name=' + k + ']').value, 10) || 0; });
+                texts.forEach(function (k) { c[k] = f.querySelector('[name=' + k + ']').value; });
+                return api().updatePluginConfiguration(pluginId, c);
+            }).then(function () {
+                loading.hide();
+                el('mhSaved').textContent = 'Saved.';
+            }, function () {
+                loading.hide();
+                el('mhSaved').textContent = 'Could not save.';
+            });
+        });
+
+        view.querySelectorAll('.mh-tab').forEach(function (t) {
+            t.addEventListener('click', function () {
+                view.querySelectorAll('.mh-tab').forEach(function (x) { x.setAttribute('aria-selected', x === t ? 'true' : 'false'); });
+                view.querySelectorAll('.mh-panel').forEach(function (p) { p.classList.toggle('mh-active', p.getAttribute('data-panel') === t.getAttribute('data-tab')); });
+            });
+        });
+        el('mhRun').addEventListener('click', function () { post('MediaHealth/Run', {}).then(draw); });
+        el('mhRefresh').addEventListener('click', refresh);
+        el('mhShowIgnored').addEventListener('change', refresh);
+        el('mhUpdateCheck').addEventListener('click', function () { post('MediaHealth/Update', { Install: false }).then(drawUpdate); });
+        el('mhUpdateInstall').addEventListener('click', function () { post('MediaHealth/Update', { Install: true }).then(drawUpdate); });
+
+        view.addEventListener('viewshow', function () { loadSettings(); refresh(); loadUpdate(); });
+        view.addEventListener('viewhide', function () { clearTimeout(timer); clearTimeout(updateTimer); });
+    };
+});

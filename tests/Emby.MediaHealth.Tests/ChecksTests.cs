@@ -1,0 +1,278 @@
+using Emby.MediaHealth.Core;
+using Xunit;
+
+namespace Emby.MediaHealth.Tests;
+
+public class ChecksTests
+{
+    private const string KranksTrace = @"[trace_headers @ 0x1] 73          aspect_ratio_info_present_flag                              1 = 1
+[trace_headers @ 0x1] 74          aspect_ratio_idc                                     11111111 = 255
+[trace_headers @ 0x1] 82          sar_width                                    0100111000011111 = 19999
+[trace_headers @ 0x1] 98          sar_height                                   0100111000100000 = 20000";
+
+    [Fact]
+    public void Reads_the_pixel_shape_inside_the_video()
+    {
+        Assert.Equal(new Ratio(19999, 20000), Aspect.FromTraceHeaders(KranksTrace));
+        Assert.Equal(new Ratio(1, 1), Aspect.FromTraceHeaders("x aspect_ratio_info_present_flag  1 = 1\ny aspect_ratio_idc  00000001 = 1"));
+        Assert.Equal(new Ratio(4, 3), Aspect.FromTraceHeaders("aspect_ratio_info_present_flag  1 = 1\naspect_ratio_idc  00001110 = 14"));
+        Assert.Null(Aspect.FromTraceHeaders("aspect_ratio_info_present_flag  0 = 0"));
+        Assert.Null(Aspect.FromTraceHeaders(""));
+    }
+
+    [Fact]
+    public void The_Kranks_case_is_one_finding_and_goes_to_square()
+    {
+        var issue = Assert.Single(Aspect.Judge(new Ratio(1, 1), new Ratio(19999, 20000), 1920, 1080));
+        Assert.Equal(Kinds.SarMismatch, issue.Kind);
+        Assert.Contains("the fix sets both to 1:1", issue.Detail);
+        Assert.Equal(new Ratio(1, 1), SarFixer.Target(new Ratio(1, 1), new Ratio(19999, 20000)));
+    }
+
+    // The ten pixel shapes the Dec 2026 library scan found, as (file, video) → what the fix sets.
+    [Theory]
+    [InlineData("32204:32173", "1039:1038", "1:1")]
+    [InlineData("816:817", "799:800", "1:1")]
+    [InlineData("481:480", "481:480", "1:1")]
+    [InlineData("1:1", "481:480", "1:1")]
+    [InlineData("127893:128000", "3586:3589", "1:1")]
+    [InlineData("1283:1280", "405:404", "1:1")]
+    // Not square: two spellings of the same anamorphic shape. The simpler one is kept, not the odd one.
+    [InlineData("319:359", "8:9", "8:9")]
+    [InlineData("8:9", "319:359", "8:9")]
+    public void Scan_pixel_shapes_get_a_sure_target(string file, string video, string target)
+    {
+        Assert.Equal(Ratio.Parse(target), SarFixer.Target(Ratio.Parse(file), Ratio.Parse(video), out var sure));
+        Assert.True(sure);
+        var issue = Assert.Single(Aspect.Judge(Ratio.Parse(file), Ratio.Parse(video), 1920, 1080));
+        Assert.Contains("the fix sets both to " + target, issue.Detail);
+    }
+
+    [Fact]
+    public void Shapes_far_apart_are_not_a_sure_fix()
+    {
+        Assert.Equal(new Ratio(32, 27), SarFixer.Target(new Ratio(32, 27), new Ratio(1, 1), out var sure));
+        Assert.False(sure);
+        Assert.Contains("check which is right by eye", Assert.Single(Aspect.Judge(new Ratio(32, 27), new Ratio(1, 1), 720, 480)).Detail);
+    }
+
+    [Fact]
+    public void Zeros_to_the_end_of_the_file_say_so()
+    {
+        // Ghostbusters II: zeros from 58.9% to the end.
+        long size = 1000 * ZeroScan.MiB;
+        var issue = ZeroScan.Judge(new List<(long, long)> { (589 * ZeroScan.MiB, size) }, size);
+        Assert.Contains("at 58.9% to the end of the file", issue.Detail);
+        Assert.Contains("(41.1% of the file)", issue.Detail);
+    }
+
+    [Fact]
+    public void Old_avi_start_noise_is_not_an_error()
+    {
+        var noise = "[mp3float @ 0x1] Header missing\n[mp3float @ 0x1] Header missing\n[mpeg4 @ 0x2] warning: first frame is no keyframe\n[mp3float @ 0x1] Header missing";
+        Assert.Null(Decode.Judge(false, 0, "frame=100\n", noise));
+    }
+
+    [Theory]
+    [InlineData("5400.25", 5400.25)]
+    [InlineData("01:30:00.250000000", 5400.25)]
+    [InlineData("00:00:45.5", 45.5)]
+    public void Track_lengths_parse(string text, double seconds) => Assert.Equal(seconds, AudioTail.ParseDuration(text)!.Value, 3);
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("N/A")]
+    [InlineData("0")]
+    public void Missing_track_lengths_are_null(string text) => Assert.Null(AudioTail.ParseDuration(text));
+
+    [Fact]
+    public void A_matroska_duration_tag_gives_the_track_length()
+    {
+        var s = new ProbeStream { tags = new Dictionary<string, string> { ["DURATION-eng"] = "01:52:10.000000000" } };
+        Assert.Equal(6730, s.Length!.Value, 3);
+        Assert.Null(new ProbeStream().Length);
+        Assert.Equal(12.5, new ProbeStream { duration = "12.5", tags = s.tags }.Length!.Value, 3);
+    }
+
+    [Fact]
+    public void Packet_ends_are_read_per_stream()
+    {
+        var ends = AudioTail.PacketEnds("0,10.000000,0.041000\n1,10.010000,0.032000\n0,10.041000,0.041000\n1,N/A,0.032000\n2,9.000000,N/A\n\nnoise");
+        Assert.Equal(10.082, ends[0], 3);
+        Assert.Equal(10.042, ends[1], 3);
+        Assert.Equal(9.0, ends[2], 3);
+        Assert.Equal(3, ends.Count);
+    }
+
+    [Fact]
+    public void The_loudest_sample_is_read_from_volumedetect()
+    {
+        Assert.Equal(-91.0, AudioTail.PeakDb("[Parsed_volumedetect_0 @ 0x1] n_samples: 960000\n[Parsed_volumedetect_0 @ 0x1] mean_volume: -91.0 dB\n[Parsed_volumedetect_0 @ 0x1] max_volume: -91.0 dB"));
+        Assert.Equal(-3.4, AudioTail.PeakDb("max_volume: -3.4 dB"));
+        Assert.True(double.IsNegativeInfinity(AudioTail.PeakDb("max_volume: -inf dB")!.Value));
+        // A track with nothing after the picture adds no sound.
+        Assert.True(double.IsNegativeInfinity(AudioTail.PeakDb("[Parsed_volumedetect_0 @ 0x1] n_samples: 0")!.Value));
+        Assert.Null(AudioTail.PeakDb("something else"));
+    }
+
+    [Fact]
+    public void A_silent_end_can_be_trimmed_and_one_with_sound_is_only_listed()
+    {
+        // Finding Nemo in the scan: the picture ends 5 min 33 s before the listed end.
+        var tail = new TailInfo { VideoEnd = 6730, AudioEnd = 6730 + 333 };
+        var silent = AudioTail.Judge(tail, -91, -50);
+        Assert.Equal(Kinds.AudioTailSilent, silent.Kind);
+        Assert.Contains("the picture ends at 1:52:10, the sound runs on for 5 min 33 s after it, all of it silent", silent.Detail);
+        Assert.True(Kinds.CanFix(silent.Kind));
+
+        var sound = AudioTail.Judge(tail, -12, -50);
+        Assert.Equal(Kinds.AudioTailSound, sound.Kind);
+        Assert.False(Kinds.CanFix(sound.Kind));
+        // Not measured is never taken for silent.
+        Assert.Equal(Kinds.AudioTailSound, AudioTail.Judge(tail, null, -50).Kind);
+        Assert.False(AudioTail.IsSilent(null, -50));
+        // A few seconds is normal.
+        Assert.Null(AudioTail.Judge(new TailInfo { VideoEnd = 100, AudioEnd = 104 }, -91, -50));
+        Assert.Null(AudioTail.Judge(null, -91, -50));
+    }
+
+    [Fact]
+    public void Fix_kinds_map_to_their_fix()
+    {
+        Assert.Equal(FixWhat.PixelShape, FixRunner.For(Kinds.SarOdd));
+        Assert.Equal(FixWhat.SilentTail, FixRunner.For(Kinds.AudioTailSilent));
+        Assert.Equal(FixWhat.None, FixRunner.For(Kinds.AudioTailSound));
+        Assert.Equal(FixWhat.All, FixRunner.For(new[] { new Issue(Kinds.SarMismatch, ""), new Issue(Kinds.AudioTailSilent, ""), new Issue(Kinds.Zeroed, "") }));
+        foreach (var k in Kinds.All) Assert.Equal(Kinds.CanFix(k.Kind), Kinds.FixNote(k.Kind) != null);
+    }
+
+    [Fact]
+    public void Normal_files_are_left_alone()
+    {
+        Assert.Empty(Aspect.Judge(new Ratio(1, 1), new Ratio(1, 1), 1920, 1080));
+        Assert.Empty(Aspect.Judge(new Ratio(1, 1), null, 1920, 800));
+        // Anamorphic DVD: both say 32:27, nothing to fix.
+        Assert.Empty(Aspect.Judge(new Ratio(32, 27), new Ratio(32, 27), 720, 480));
+        Assert.Null(SarFixer.Target(new Ratio(32, 27), new Ratio(32, 27)));
+        Assert.Null(SarFixer.Target(null, null));
+    }
+
+    [Fact]
+    public void Container_shape_wins_when_the_two_are_far_apart()
+    {
+        Assert.Equal(new Ratio(32, 27), SarFixer.Target(new Ratio(32, 27), new Ratio(1, 1)));
+        Assert.Equal(new Ratio(1, 1), SarFixer.Target(new Ratio(4000, 3999), new Ratio(4000, 3999)));
+    }
+
+    [Fact]
+    public void Odd_picture_shapes_are_flagged()
+    {
+        Assert.Contains(Aspect.Judge(new Ratio(1, 1), null, 1000, 1000), i => i.Kind == Kinds.DarOdd);
+        Assert.Contains(Aspect.Judge(new Ratio(1, 1), null, 3840, 1080), i => i.Kind == Kinds.DarOdd);
+    }
+
+    [Theory]
+    [InlineData("1:1", 1, 1)]
+    [InlineData("16/15", 16, 15)]
+    [InlineData("64:45", 64, 45)]
+    public void Ratios_parse(string text, int n, int d) => Assert.Equal(new Ratio(n, d), Ratio.Parse(text));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("0:1")]
+    [InlineData("N/A")]
+    [InlineData("1:0")]
+    public void Missing_ratios_are_null(string text) => Assert.Null(Ratio.Parse(text));
+
+    [Fact]
+    public void Zero_runs_judge_scattered_damage_like_SpaceCamp()
+    {
+        const long M = ZeroScan.MiB;
+        var size = 704 * M;
+        // SpaceCamp: 76 runs, none over 3 MiB.
+        var scattered = Enumerable.Range(0, 76).Select(i => ((long)i * 9 * M, (long)i * 9 * M + 1 * M)).ToList();
+        Assert.NotNull(ZeroScan.Judge(scattered, size));
+        Assert.NotNull(ZeroScan.Judge(new List<(long, long)> { (0, 95 * M) }, size));
+        // One small padding block is normal.
+        Assert.Null(ZeroScan.Judge(new List<(long, long)> { (10 * M, 10 * M + 64 * 1024) }, size));
+        Assert.Null(ZeroScan.Judge(new List<(long, long)>(), size));
+    }
+
+    [Fact]
+    public void Zero_scan_finds_blocks_and_measures_them()
+    {
+        const long M = ZeroScan.MiB;
+        var data = new byte[64 * M];
+        new Random(1).NextBytes(data);
+        Array.Clear(data, (int)(20 * M), (int)(10 * M));
+        using var s = new MemoryStream(data);
+        var regions = ZeroScan.Find(s, data.Length, 4 * M, null, CancellationToken.None);
+        var r = Assert.Single(regions);
+        Assert.InRange(r.End - r.Start, 9 * M, 11 * M);
+        Assert.Equal(Kinds.Zeroed, ZeroScan.Judge(regions, data.Length)!.Kind);
+    }
+
+    [Fact]
+    public void Zero_scan_of_a_healthy_file_finds_nothing()
+    {
+        var data = new byte[40 * ZeroScan.MiB];
+        new Random(2).NextBytes(data);
+        using var s = new MemoryStream(data);
+        Assert.Empty(ZeroScan.Find(s, data.Length, 4 * ZeroScan.MiB, null, CancellationToken.None));
+    }
+
+    [Fact]
+    public void Read_limiter_waits_for_the_cap()
+    {
+        var now = new DateTime(2026, 12, 14, 0, 0, 0, DateTimeKind.Utc);
+        var slept = TimeSpan.Zero;
+        var limiter = new ReadLimiter(() => 1_000_000, () => now, (t, _) => { slept += t; now += t; });
+        for (var i = 0; i < 10; i++) limiter.Take(500_000, CancellationToken.None);
+        Assert.InRange(slept.TotalSeconds, 4.9, 5.1);
+        var free = new ReadLimiter(() => 0, () => now, (t, _) => throw new Exception("no cap: never waits"));
+        free.Take(1_000_000_000, CancellationToken.None);
+    }
+
+    [Fact]
+    public void Decode_results()
+    {
+        Assert.Equal(Kinds.TruncatedEnd, Decode.Judge(true, 0, "frame=0\nprogress=end", "[matroska] File ended prematurely")!.Kind);
+        Assert.Equal(Kinds.DecodeStart, Decode.Judge(false, 1, "frame=0", "Invalid data found")!.Kind);
+        Assert.Null(Decode.Judge(true, 0, "frame=12\nframe=144\nprogress=end", "[h264] co located POCs unavailable\n[h264] reference picture missing"));
+        Assert.Equal(Kinds.DecodeErrors, Decode.Judge(false, 0, "frame=144", "bad a\nbad b\nbad c")!.Kind);
+        Assert.Equal(144, Decode.Frames("frame=12\nfps=0\nframe=144\n"));
+    }
+
+    [Fact]
+    public void Year_check_uses_the_nearest_folder_with_a_year()
+    {
+        var p = Path.Combine("share", "Movies", "SpaceCamp (1986)", "SpaceCamp.avi");
+        Assert.Equal(Kinds.YearMismatch, Metadata.Judge(p, "Space Camp", 2018)!.Kind);
+        Assert.Null(Metadata.Judge(p, "SpaceCamp", 1986));
+        Assert.Null(Metadata.Judge(p, "SpaceCamp", 1987));
+        Assert.Null(Metadata.Judge(Path.Combine("share", "Movies", "No Year", "a.mkv"), "x", 2018));
+        var ep = Path.Combine("share", "Shows", "Bluey (2018)", "Season 01", "Bluey S01E01.mkv");
+        Assert.Equal((2018, "Bluey (2018)"), Metadata.FolderYear(ep));
+        Assert.Equal(Kinds.YearMismatch, Metadata.Judge(ep, "Bluey", 1976)!.Kind);
+    }
+
+    [Fact]
+    public void Size_checks()
+    {
+        Assert.Contains(Metadata.Size(1_000_000, 6000, true, "a.mkv"), i => i.Kind == Kinds.LowBitrate);
+        Assert.Contains(Metadata.Size(50_000_000, 60, true, "a.mkv"), i => i.Kind == Kinds.VeryShort);
+        Assert.Empty(Metadata.Size(50_000_000, 60, true, "a-sample.mkv"));
+        Assert.Empty(Metadata.Size(4_000_000_000, 6000, true, "a.mkv"));
+    }
+
+    [Fact]
+    public void Every_kind_has_a_title_and_fix()
+    {
+        foreach (var k in Kinds.All)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(k.Title));
+            Assert.False(string.IsNullOrWhiteSpace(k.Fix));
+        }
+    }
+}

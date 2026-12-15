@@ -1,0 +1,269 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Emby.MediaHealth.Core;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Logging;
+using MediaBrowser.Model.Serialization;
+using MediaBrowser.Model.Tasks;
+
+namespace Emby.MediaHealth.ScheduledTasks
+{
+    /// <summary>
+    /// Checks every movie and episode file (new and changed ones first, then ones due a re-check) and, when the
+    /// "during the scheduled run" settings are on, fixes pixel shapes and trims silent ends, with backups.
+    /// </summary>
+    public class CheckMediaTask : IScheduledTask
+    {
+        private readonly ILibraryManager _library;
+        private readonly ISessionManager _sessions;
+        private readonly IFfmpegManager _ffmpeg;
+        private readonly IJsonSerializer _json;
+        private readonly ILogger _emby;
+
+        public CheckMediaTask(ILibraryManager library, ISessionManager sessions, IFfmpegManager ffmpeg, IJsonSerializer json, ILogManager logs)
+        {
+            _library = library;
+            _sessions = sessions;
+            _ffmpeg = ffmpeg;
+            _json = json;
+            _emby = logs.GetLogger("MediaHealth");
+        }
+
+        public string Name => "Check media health";
+        public string Key => "MediaHealthCheck";
+        public string Description => "Checks movie and TV files for damage, wrong pixel shape and wrong matches. Results under Plugins → MediaHealth.";
+        public string Category => "MediaHealth";
+
+        public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => new[]
+        {
+            // Monthly, not every night: a full check reads every file. Emby has no monthly trigger, so every 30 days.
+            new TaskTriggerInfo { Type = TaskTriggerInfo.TriggerInterval, IntervalTicks = TimeSpan.FromDays(30).Ticks }
+        };
+
+        /// <summary>Last run's one-line result, for the page.</summary>
+        internal static string LastResult { get; private set; }
+
+        public async Task Execute(CancellationToken cancellationToken, IProgress<double> progress)
+        {
+            var plugin = Plugin.Instance;
+            var cfg = plugin.Configuration;
+            if (!TaskGate.TryEnter())
+            {
+                LastResult = "Didn't run: " + TaskGate.BusyMessage + ".";
+                return;
+            }
+            try
+            {
+                using (var log = new RunLog(plugin.LogDirectory, Plugin.RunLogPrefix, _emby))
+                    await Run(plugin, cfg, log, cancellationToken, progress).ConfigureAwait(false);
+            }
+            finally
+            {
+                TaskGate.Exit();
+            }
+        }
+
+        private async Task Run(Plugin plugin, PluginConfiguration cfg, RunLog log, CancellationToken ct, IProgress<double> progress)
+        {
+            var started = Stopwatch.StartNew();
+            var state = plugin.State.Load();
+            if (state.InProgress != null)
+            {
+                log.Info($"Cleaning up after a fix that was cut short: {state.InProgress}");
+                Leftovers.Clean(state.InProgress);
+                state.InProgress = null;
+            }
+            var cleaned = FixRunner.CleanOldBackups(state, cfg.KeepBackupDays, log, DateTime.UtcNow);
+            if (cleaned > 0) log.Info($"Deleted {cleaned} backups older than {cfg.KeepBackupDays} days");
+
+            var items = FindItems(cfg);
+            var inLibrary = new HashSet<string>(items.Select(i => i.Path), StringComparer.OrdinalIgnoreCase);
+            // Forget files Emby no longer lists (deleted or renamed), so the page shows only what is there.
+            foreach (var gone in state.Results.Keys.Where(p => !inLibrary.Contains(p)).ToList()) state.Results.Remove(gone);
+
+            var due = items.Where(i => IsDue(state, i.Path, cfg)).ToList();
+            log.Info($"MediaHealth: {items.Count} files in the library, {due.Count} to check now");
+
+            var checker = new Checker(FfmpegRunner.FromEmby(_ffmpeg), _json);
+            var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
+            var fixer = new FixRunner(checker, new SarFixer(ffmpeg, checker), log, new TailTrimmer(ffmpeg, checker))
+            { SilentBelowDb = cfg.SilentBelowDb, Unattended = true };
+            var auto = (cfg.AutoFixPixelShape ? FixWhat.PixelShape : FixWhat.None) | (cfg.AutoTrimSilentTail ? FixWhat.SilentTail : FixWhat.None);
+            var limiter = new ReadLimiter(() => (long)Math.Max(0, cfg.MaxReadMBps) * 1000 * 1000);
+            var options = new CheckOptions { ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb };
+            var summary = new RunSummary { LogFile = log.FileName };
+            var lastSave = DateTime.UtcNow;
+
+            for (var n = 0; n < due.Count; n++)
+            {
+                if (ct.IsCancellationRequested) { summary.Stopped = true; summary.StopReason = "stopped"; break; }
+                if (cfg.MaxMinutesPerRun > 0 && started.Elapsed > TimeSpan.FromMinutes(cfg.MaxMinutesPerRun))
+                {
+                    summary.Stopped = true;
+                    summary.StopReason = $"reached the {cfg.MaxMinutesPerRun}-minute limit; the next run carries on";
+                    break;
+                }
+                if (cfg.PauseWhilePlaying && !await WaitWhilePlaying(log, ct).ConfigureAwait(false)) { summary.Stopped = true; summary.StopReason = "stopped"; break; }
+
+                var item = due[n];
+                FileResult r;
+                try
+                {
+                    state.Results.TryGetValue(item.Path, out var previous);
+                    if (cfg.KeepChecksums && Unchanged(item.Path, previous))
+                    {
+                        // Same size and date as when it was checked: compare the checksum only.
+                        r = await checker.Recheck(item.Path, previous, options, limiter, ct).ConfigureAwait(false);
+                        if (r == null)
+                        {
+                            previous.CheckedUtc = DateTime.UtcNow;
+                            summary.Checked++;
+                            progress.Report(100.0 * (n + 1) / due.Count);
+                            continue;
+                        }
+                        // Keep the first checksum, so the next run still compares against the good copy.
+                        r.Hash = previous.Hash;
+                    }
+                    else
+                    {
+                        r = await checker.Check(item.Path, options, limiter, ct).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    summary.Stopped = true;
+                    summary.StopReason = "stopped";
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    log.Warn($"Could not check {item.Path}: {ex.Message}");
+                    continue;
+                }
+                r.Name = DisplayName(item);
+                r.ItemId = item.Id.ToString("N");
+                var (matchedName, matchedYear) = Matched(item);
+                var year = Metadata.Judge(item.Path, matchedName, matchedYear);
+                if (year != null) r.Issues.Add(year);
+                state.Results[item.Path] = r;
+                summary.Checked++;
+                if (r.Issues.Count > 0)
+                {
+                    summary.WithProblems++;
+                    log.Info($"{item.Path}: " + string.Join("; ", r.Issues.Select(i => $"{Kinds.Title(i.Kind)} ({i.Detail})")));
+                }
+
+                var fixNow = auto & FixRunner.For(r.Issues.Where(i => !state.IsIgnored(item.Path, i.Kind)));
+                if (fixNow != FixWhat.None)
+                {
+                    var why = await fixer.Fix(item.Path, state, s => Save(plugin, s), plugin.Backups, cfg.BackupFolder, TimeSpan.FromMinutes(3), ct, fixNow).ConfigureAwait(false);
+                    if (why == null) summary.Fixed++;
+                    else { summary.FixFailed++; log.Warn($"Not fixed {item.Path}: {why}"); }
+                }
+
+                progress.Report(100.0 * (n + 1) / due.Count);
+                if (DateTime.UtcNow - lastSave > TimeSpan.FromMinutes(2))
+                {
+                    Save(plugin, state);
+                    lastSave = DateTime.UtcNow;
+                }
+            }
+
+            summary.Left = items.Count(i => IsDue(state, i.Path, cfg));
+            summary.FinishedUtc = DateTime.UtcNow;
+            state.LastRun = summary;
+            Save(plugin, state);
+            LastResult = $"{(summary.Stopped ? "Stopped" : "Finished")} {DateTime.Now:d MMM HH:mm}: checked {summary.Checked}, {summary.WithProblems} with problems"
+                         + (summary.Fixed + summary.FixFailed > 0 ? $", fixed {summary.Fixed}, not fixed {summary.FixFailed}" : "")
+                         + (summary.Left > 0 ? $", {summary.Left} still to check" : "")
+                         + (summary.StopReason != null ? $" ({summary.StopReason})" : "") + ".";
+            log.Summary(LastResult);
+        }
+
+        private static bool Save(Plugin plugin, HealthState state)
+        {
+            plugin.State.Save(state);
+            return true;
+        }
+
+        private static bool Unchanged(string path, FileResult previous)
+        {
+            if (previous?.Hash == null || previous.Stamp == null) return false;
+            try { return FileStamp.Of(path).Matches(previous.Stamp); }
+            catch (Exception) { return false; }
+        }
+
+        internal static bool IsDue(HealthState state, string path, PluginConfiguration cfg)
+        {
+            if (!state.Results.TryGetValue(path, out var r) || r.Stamp == null) return true;
+            if (cfg.RecheckDays > 0 && DateTime.UtcNow - r.CheckedUtc > TimeSpan.FromDays(cfg.RecheckDays)) return true;
+            try
+            {
+                return !FileStamp.Of(path).Matches(r.Stamp);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <returns>false when the run was stopped while waiting.</returns>
+        private async Task<bool> WaitWhilePlaying(ILogger log, CancellationToken ct)
+        {
+            var noted = false;
+            while (_sessions.Sessions.Any(s => s.NowPlayingItem != null))
+            {
+                if (!noted) { log.Info("Waiting: something is playing"); noted = true; }
+                try { await Task.Delay(TimeSpan.FromMinutes(1), ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return false; }
+            }
+            if (noted) log.Info("Carrying on: nothing is playing");
+            return true;
+        }
+
+        private List<BaseItem> FindItems(PluginConfiguration cfg)
+        {
+            var types = new List<string>();
+            if (cfg.CheckMovies) types.Add("Movie");
+            if (cfg.CheckEpisodes) types.Add("Episode");
+            if (types.Count == 0) return new List<BaseItem>();
+            return _library.GetItemList(new InternalItemsQuery
+                {
+                    Recursive = true,
+                    IncludeItemTypes = types.ToArray(),
+                    IsVirtualItem = false,
+                    HasPath = true
+                })
+                .Where(i => !i.IsShortcut && !string.IsNullOrEmpty(i.Path) && !i.Path.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                .Where(i => string.IsNullOrWhiteSpace(cfg.OnlyPathContains) || i.Path.IndexOf(cfg.OnlyPathContains.Trim(), StringComparison.OrdinalIgnoreCase) >= 0)
+                .Where(i => !string.IsNullOrEmpty(Path.GetExtension(i.Path)))
+                .GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private static string DisplayName(BaseItem item) =>
+            item is Episode ep ? $"{ep.SeriesName} {ep.ParentIndexNumber:00}x{ep.IndexNumber:00} {ep.Name}".Trim()
+                : item.ProductionYear > 0 ? $"{item.Name} ({item.ProductionYear})" : item.Name;
+
+        private static (string Name, int? Year) Matched(BaseItem item)
+        {
+            if (item is Episode ep)
+            {
+                var series = ep.Series;
+                return (series?.Name ?? ep.SeriesName, series?.ProductionYear);
+            }
+            return (item.Name, item.ProductionYear);
+        }
+    }
+}

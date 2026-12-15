@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Emby.MediaHealth</RootNamespace>
+    <AssemblyName>Emby.MediaHealth</AssemblyName>
+    <Version>0.2.0</Version>
+    <Authors>Snake98bm</Authors>
+    <Description>Emby plugin that checks movie and TV files for damage, wrong pixel shape and wrong matches, and fixes what it safely can with backups.</Description>
+    <EmbySdkVersion Condition="'$(EmbySdkVersion)' == ''">4.9.1.90</EmbySdkVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MediaBrowser.Server.Core" Version="$(EmbySdkVersion)" />
+    <PackageReference Include="System.Memory" Version="4.6.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Configuration/page.html" LogicalName="Emby.MediaHealth.Configuration.page.html" />
+    <EmbeddedResource Include="Configuration/page.js" LogicalName="Emby.MediaHealth.Configuration.page.js" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Emby.MediaHealth.Tests" />
+  </ItemGroup>
+
+</Project>
