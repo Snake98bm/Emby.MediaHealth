@@ -21,6 +21,9 @@ namespace Emby.MediaHealth.Core
         private readonly FfmpegRunner _ffmpeg;
         private readonly Checker _checker;
 
+        /// <summary>The copy reads the file at about this many MB/s at most (0 or null = as fast as the disk gives).</summary>
+        public Func<int> MaxReadMBps { get; set; }
+
         public TailTrimmer(FfmpegRunner ffmpeg, Checker checker)
         {
             _ffmpeg = ffmpeg;
@@ -52,7 +55,13 @@ namespace Emby.MediaHealth.Core
             var temp = path + Leftovers.TempSuffix;
             BackupManager.TryDelete(temp);
             var keep = tail.VideoEnd - before.Start + Margin;
-            var r = await Checker.WithTimeout(t => _ffmpeg.RunFfmpeg(TrimArgs(path, temp, keep), t), timeout, ct).ConfigureAwait(false);
+            var cap = FfmpegArgs.ReadCap(new FileInfo(path).Length, before.Duration, MaxReadMBps?.Invoke() ?? 0);
+            var r = await Checker.WithTimeout(t => _ffmpeg.RunFfmpeg(FfmpegArgs.WithReadCap(TrimArgs(path, temp, keep), cap), t), timeout, ct).ConfigureAwait(false);
+            if (r != null && !r.Success && cap.Count > 0 && FfmpegArgs.ReadCapRefused(r.StdErr))
+            {
+                BackupManager.TryDelete(temp);
+                r = await Checker.WithTimeout(t => _ffmpeg.RunFfmpeg(TrimArgs(path, temp, keep), t), timeout, ct).ConfigureAwait(false);
+            }
             if (r == null || !r.Success || !File.Exists(temp))
             {
                 BackupManager.TryDelete(temp);

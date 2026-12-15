@@ -90,9 +90,22 @@ namespace Emby.MediaHealth.Core
         public static string Fix(string kind) => All.FirstOrDefault(k => k.Kind == kind).Fix ?? "";
     }
 
-    /// <summary>Caps how fast the checks read from disk (bytes per second; 0 = no cap).</summary>
+    /// <summary>
+    /// Caps how fast the checks read from disk (bytes per second; 0 = no cap), and stops reading altogether while
+    /// <see cref="Hold"/> says so (someone started watching while a big file was half read).
+    /// </summary>
     public sealed class ReadLimiter
     {
+        /// <summary>Asked every few seconds: true stops the reads until it is false again.</summary>
+        public Func<bool> Hold { get; set; }
+
+        /// <summary>Told once when the reads stop (true) and once when they carry on (false).</summary>
+        public Action<bool> HoldChanged { get; set; }
+
+        public TimeSpan HoldCheckEvery { get; set; } = TimeSpan.FromSeconds(5);
+        public TimeSpan HoldWait { get; set; } = TimeSpan.FromSeconds(15);
+        private DateTime _lastHoldCheck = DateTime.MinValue;
+
         private readonly Func<long> _bytesPerSecond;
         private readonly Func<DateTime> _now;
         private readonly Action<TimeSpan, CancellationToken> _sleep;
@@ -107,8 +120,27 @@ namespace Emby.MediaHealth.Core
             _windowStart = _now();
         }
 
+        private void WaitWhileHeld(CancellationToken ct)
+        {
+            if (Hold == null || _now() - _lastHoldCheck < HoldCheckEvery) return;
+            _lastHoldCheck = _now();
+            if (!Hold()) return;
+            HoldChanged?.Invoke(true);
+            do
+            {
+                _sleep(HoldWait, ct);
+                ct.ThrowIfCancellationRequested();
+            } while (Hold());
+            HoldChanged?.Invoke(false);
+            _lastHoldCheck = _now();
+            // The wait is not reading time: the cap starts counting afresh.
+            _windowStart = _now();
+            _windowBytes = 0;
+        }
+
         public void Take(long bytes, CancellationToken ct)
         {
+            WaitWhileHeld(ct);
             var rate = _bytesPerSecond();
             if (rate <= 0) return;
             _windowBytes += bytes;

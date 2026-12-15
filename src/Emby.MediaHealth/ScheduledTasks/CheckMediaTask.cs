@@ -95,10 +95,16 @@ namespace Emby.MediaHealth.ScheduledTasks
 
             var checker = new Checker(FfmpegRunner.FromEmby(_ffmpeg), _json);
             var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
-            var fixer = new FixRunner(checker, new SarFixer(ffmpeg, checker), log, new TailTrimmer(ffmpeg, checker))
+            Func<int> cap = () => cfg.LimitFixSpeed ? cfg.MaxReadMBps : 0;
+            var fixer = new FixRunner(checker, new SarFixer(ffmpeg, checker) { MaxReadMBps = cap }, log, new TailTrimmer(ffmpeg, checker) { MaxReadMBps = cap })
             { SilentBelowDb = cfg.SilentBelowDb, Unattended = true };
             var auto = (cfg.AutoFixPixelShape ? FixWhat.PixelShape : FixWhat.None) | (cfg.AutoTrimSilentTail ? FixWhat.SilentTail : FixWhat.None);
-            var limiter = new ReadLimiter(() => (long)Math.Max(0, cfg.MaxReadMBps) * 1000 * 1000);
+            var limiter = new ReadLimiter(() => (long)Math.Max(0, cfg.MaxReadMBps) * 1000 * 1000)
+            {
+                // Someone pressed play while a file was half read: the read stops there until nothing is playing.
+                Hold = () => cfg.PauseWhilePlaying && _sessions.Sessions.Any(s => s.NowPlayingItem != null),
+                HoldChanged = held => log.Info(held ? "Paused in the middle of a file: something is playing" : "Carrying on: nothing is playing")
+            };
             var options = new CheckOptions { ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb };
             var summary = new RunSummary { LogFile = log.FileName };
             var lastSave = DateTime.UtcNow;

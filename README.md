@@ -21,8 +21,9 @@ An Emby plugin that checks movie and TV files for problems and fixes the ones it
 Checks only read the files. With **Keep a checksum of every file** (on by default) the first check reads each file in
 full and saves its checksum; that works on any storage, not only ones with their own checksums (like ZFS). A file whose
 size and date are unchanged is later only re-read and compared, with no decode tests; a changed file gets every check
-again and a new checksum. Reads for the damage check are capped (30 MB/s by default), and a run waits while anyone is
-playing something. A run goes until every due file is checked, unless a time limit is set; the next run then carries on. Changed files are checked again;
+again and a new checksum. Reads are capped (30 MB/s by default). A run waits while anyone is playing something: no new file is
+started, and a file that is half read stops where it is. ffmpeg and ffprobe run at below-normal priority, and a fix
+copies its file at about the same cap (ffmpeg's `-readrate`, worked out from the file's bitrate). A run goes until every due file is checked, unless a time limit is set; the next run then carries on. Changed files are checked again;
 unchanged ones after 90 days.
 
 ## Fixes and backups
