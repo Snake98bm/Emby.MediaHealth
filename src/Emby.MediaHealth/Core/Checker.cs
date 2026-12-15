@@ -210,9 +210,9 @@ namespace Emby.MediaHealth.Core
         }
 
         /// <summary>
-        /// The first seconds. Some MP4s give no picture in a 6-second test from 0:00 and play fine (Aladdin, Jaws in
-        /// the Dec 2026 scan), so before it is called damage the test is tried again over 30 seconds, and then a
-        /// minute in: a file that plays there is listed to look at, not as "won't play".
+        /// The first seconds, read from the first packet (see <see cref="DecodeArgs"/>). Before no picture is called
+        /// damage the test is tried again over 30 seconds, and then a minute in: a file that plays there is listed to
+        /// look at, not as "won't play".
         /// </summary>
         private async Task<Issue> StartTest(string path, ProbeStream video, double duration, TimeSpan timeout, CancellationToken ct)
         {
@@ -230,13 +230,23 @@ namespace Emby.MediaHealth.Core
             return first;
         }
 
+        /// <summary>
+        /// A test from the very start reads from the first packet, with no seek. With "-ss 0" ffmpeg seeks to the first
+        /// keyframe and then drops what it decodes: an MP4 that opens with a stray packet before its first keyframe
+        /// (Aladdin, Jaws, Predator in the Dec 2026 scan) gave 0 frames in 6 seconds that way, and 140 without it.
+        /// </summary>
+        public static List<string> DecodeArgs(string path, double start, int seconds)
+        {
+            var args = new List<string> { "-nostdin", "-hide_banner", "-loglevel", "error" };
+            if (start >= 1) { args.Add("-ss"); args.Add(start.ToString("0.00", CultureInfo.InvariantCulture)); }
+            args.AddRange(new[] { "-i", path, "-t", seconds.ToString(CultureInfo.InvariantCulture), "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-progress", "pipe:1", "-" });
+            return args;
+        }
+
         private async Task<Issue> DecodeTest(string path, double start, int seconds, bool atEnd, TimeSpan timeout, CancellationToken ct)
         {
-            var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(new List<string>
-            {
-                "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", start.ToString("0.00", CultureInfo.InvariantCulture),
-                "-i", path, "-t", seconds.ToString(CultureInfo.InvariantCulture), "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-progress", "pipe:1", "-"
-            }, t), timeout, ct).ConfigureAwait(false);
+            var args = DecodeArgs(path, start, seconds);
+            var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(args, t), timeout, ct).ConfigureAwait(false);
             // Too slow is not damage (a 17 GB file over a busy share): it gets its own "ran out of time" finding.
             if (r == null) return new Issue(Kinds.TestTimeout, (atEnd ? "last 20 s" : "first seconds") + ": the play test took longer than " + AudioTail.Span(timeout.TotalSeconds));
             return Decode.Judge(atEnd, r.ExitCode, r.StdOut, r.StdErr);

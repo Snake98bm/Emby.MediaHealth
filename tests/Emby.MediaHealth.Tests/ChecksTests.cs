@@ -304,6 +304,17 @@ public class ChecksTests
     }
 
     [Fact]
+    public void The_start_test_reads_from_the_first_packet_without_a_seek()
+    {
+        // Aladdin, Jaws, Predator: "-ss 0.00" gave 0 frames in 6 s, no "-ss" gave 140.
+        Assert.DoesNotContain("-ss", Checker.DecodeArgs("a.mp4", 0, 6));
+        Assert.DoesNotContain("-ss", Checker.DecodeArgs("a.mp4", 0.125, 6));
+        var later = Checker.DecodeArgs("a.mp4", 60, 6);
+        Assert.Equal("60.00", later[later.IndexOf("-ss") + 1]);
+        Assert.True(later.IndexOf("-ss") < later.IndexOf("-i"));
+    }
+
+    [Fact]
     public void Decode_results()
     {
         Assert.Equal(Kinds.TruncatedEnd, Decode.Judge(true, 0, "frame=0\nprogress=end", "[matroska] File ended prematurely")!.Kind);
