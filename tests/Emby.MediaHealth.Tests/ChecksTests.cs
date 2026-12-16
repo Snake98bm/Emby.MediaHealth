@@ -315,6 +315,33 @@ public class ChecksTests
     }
 
     [Fact]
+    public void A_3D_copy_is_told_by_its_halves_matching()
+    {
+        var both = "[Parsed_ssim_8 @ 0x1] SSIM Y:0.103358 (0.47) All:0.103358 (0.47)\n[Parsed_ssim_5 @ 0x2] SSIM Y:0.920059 (10.9) All:0.920059 (10.9)\n";
+        var pair = Stereo3D.Parse(both)!.Value;
+        Assert.Equal(0.920059, pair.TopBottom, 6);
+        Assert.Equal(0.103358, pair.LeftRight, 6);
+        Assert.Null(Stereo3D.Parse("[Parsed_ssim_5 @ 0x2] SSIM Y:nan All:nan (inf)\n[Parsed_ssim_8 @ 0x1] SSIM All:0.5 (1)"));
+        Assert.Null(Stereo3D.Parse("frame=1"));
+
+        Assert.Equal(StereoLayout.TopBottom, Stereo3D.Frame(0.92, 0.10));
+        Assert.Equal(StereoLayout.SideBySide, Stereo3D.Frame(0.03, 0.86));
+        Assert.Equal(StereoLayout.None, Stereo3D.Frame(0.04, 0.08));   // an ordinary picture
+        Assert.Equal(StereoLayout.None, Stereo3D.Frame(0.99, 1.0));    // a black frame is alike both ways
+        Assert.Equal(StereoLayout.None, Stereo3D.Frame(0.84, 0.78));   // a test card
+
+        var tb = StereoLayout.TopBottom; var none = StereoLayout.None; var sbs = StereoLayout.SideBySide;
+        Assert.Equal((tb, 3), Stereo3D.Judge(new[] { tb, none, tb, tb, none }));
+        Assert.Equal(none, Stereo3D.Judge(new[] { tb, tb, none, none, none }).Layout);
+        Assert.Equal(none, Stereo3D.Judge(new[] { tb, tb, tb, sbs, none }).Layout);
+        Assert.Contains("half top-and-bottom", Stereo3D.Describe(tb, 5, 5, 1920, 1080));
+        Assert.Contains("full top-and-bottom", Stereo3D.Describe(tb, 5, 5, 1920, 2160));
+        Assert.Contains("half side-by-side", Stereo3D.Describe(sbs, 4, 5, 1920, 1080));
+        Assert.Contains("full side-by-side", Stereo3D.Describe(sbs, 4, 5, 3840, 1080));
+        Assert.False(Kinds.CanFix(Kinds.Looks3D));
+    }
+
+    [Fact]
     public void Decode_results()
     {
         Assert.Equal(Kinds.TruncatedEnd, Decode.Judge(true, 0, "frame=0\nprogress=end", "[matroska] File ended prematurely")!.Kind);

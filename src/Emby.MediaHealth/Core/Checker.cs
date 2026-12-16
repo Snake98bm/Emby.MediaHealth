@@ -184,6 +184,13 @@ namespace Emby.MediaHealth.Core
 
             if (video != null && options.DecodeTests)
             {
+                var (layout, frames) = await Find3D(path, probe, options.ToolTimeout, ct).ConfigureAwait(false);
+                if (layout != StereoLayout.None)
+                {
+                    // Its odd shape is what a 3D copy has: one note that says what it is, not "unusual shape".
+                    result.Issues.RemoveAll(i => i.Kind == Kinds.DarOdd);
+                    Add(new Issue(Kinds.Looks3D, Stereo3D.Describe(layout, frames, Stereo3D.At.Length, video.width, video.height)));
+                }
                 Add(await StartTest(path, video, duration, options.ToolTimeout, ct).ConfigureAwait(false));
                 var videoEnd = (tail?.VideoEnd ?? await PictureEnd(path, probe, options.ToolTimeout, ct).ConfigureAwait(false)) - probe.Start;
                 if (videoEnd > 60) Add(await DecodeTest(path, videoEnd - 20, 6, true, options.ToolTimeout, ct).ConfigureAwait(false));
@@ -250,6 +257,23 @@ namespace Emby.MediaHealth.Core
             // Too slow is not damage (a 17 GB file over a busy share): it gets its own "ran out of time" finding.
             if (r == null) return new Issue(Kinds.TestTimeout, (atEnd ? "last 20 s" : "first seconds") + ": the play test took longer than " + AudioTail.Span(timeout.TotalSeconds));
             return Decode.Judge(atEnd, r.ExitCode, r.StdOut, r.StdErr);
+        }
+
+        /// <summary>Five small frames spread over the film: is the top half the same picture as the bottom, or the left as the right?</summary>
+        public async Task<(StereoLayout Layout, int Frames)> Find3D(string path, Probe probe, TimeSpan timeout, CancellationToken ct)
+        {
+            if (probe?.MainVideo == null || probe.Duration < 60) return (StereoLayout.None, 0);
+            var seen = new List<StereoLayout>();
+            for (var n = 0; n < Stereo3D.At.Length; n++)
+            {
+                // Not enough frames left to make it 3D (an ordinary film, after three): the other reads are saved.
+                if (seen.Count(f => f != StereoLayout.None) + (Stereo3D.At.Length - n) < Stereo3D.MinFrames) break;
+                var args = Stereo3D.FrameArgs(path, probe.Start + probe.Duration * Stereo3D.At[n]);
+                var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(args, t), timeout, ct).ConfigureAwait(false);
+                var pair = r == null ? null : Stereo3D.Parse(r.StdErr);
+                seen.Add(pair == null ? StereoLayout.None : Stereo3D.Frame(pair.Value.TopBottom, pair.Value.LeftRight));
+            }
+            return Stereo3D.Judge(seen);
         }
 
         // ---- sound that runs on after the picture
