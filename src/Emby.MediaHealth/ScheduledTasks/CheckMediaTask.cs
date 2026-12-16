@@ -97,6 +97,19 @@ namespace Emby.MediaHealth.ScheduledTasks
             foreach (var known in items.Where(Is3DInEmby))
                 if (state.Results.TryGetValue(known.Path, out var had)) had.Issues.RemoveAll(i => i.Kind == Kinds.Looks3D);
 
+            // A show's tvshow.nfo is looked at once per run and listed on the show's first episode, not on every one.
+            var showOf = items.OfType<Episode>().Where(e => !string.IsNullOrEmpty(e.Series?.Path))
+                .GroupBy(e => e.Series.Path, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.OrderBy(e => e.Path, StringComparer.OrdinalIgnoreCase).First().Path, g => g.Key, StringComparer.OrdinalIgnoreCase);
+            foreach (var first in showOf)
+            {
+                if (ct.IsCancellationRequested) break;
+                if (!state.Results.TryGetValue(first.Key, out var had)) continue;
+                had.Issues.RemoveAll(i => i.Kind == Kinds.ShowNfoBroken);
+                var show = Nfo.JudgeShow(first.Value);
+                if (show != null) had.Issues.Add(show);
+            }
+
             var due = items.Where(i => IsDue(state, i.Path, cfg)).ToList();
             log.Info($"MediaHealth: {items.Count} files in the library, {due.Count} to check now");
 
@@ -175,6 +188,15 @@ namespace Emby.MediaHealth.ScheduledTasks
                 // A wrong year already says "wrong match": the title is only looked at when the year fits.
                 var title = year != null ? null : Metadata.JudgeTitle(item.Path, matchedYear, MatchedNames(item));
                 if (title != null) r.Issues.Add(title);
+                if (item is Episode episode)
+                {
+                    r.Issues.AddRange(Episodes.Judge(item.Path, episode.ParentIndexNumber, episode.IndexNumber, episode.IndexNumberEnd));
+                    if (showOf.TryGetValue(item.Path, out var showFolder))
+                    {
+                        var show = Nfo.JudgeShow(showFolder);
+                        if (show != null) r.Issues.Add(show);
+                    }
+                }
                 state.Results.TryGetValue(item.Path, out var before);
                 var fresh = RunNotice.NewFindings(r, before, kind => state.IsIgnored(item.Path, kind));
                 state.Results[item.Path] = r;

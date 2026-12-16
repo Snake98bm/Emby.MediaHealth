@@ -19,6 +19,10 @@ An Emby plugin that checks movie and TV files for problems and fixes the ones it
 | Matched to a title from another year | the nearest folder named like `Title (1986)` against Emby's year (the show's year for episodes) | No: use Identify in Emby |
 | Matched to a different title than the folder's | the folder's title against Emby's title, original title and sort title, when the year fits; accents, punctuation, "the", and "III" against "3" don't count | No: use Identify in Emby |
 | Metadata file (.nfo) can't be read | the .nfo named like the video, and movie.nfo: empty, only zeros, or XML that doesn't parse. A plain-text .nfo is left alone | No: delete it and refresh the metadata |
+| The show's tvshow.nfo can't be read | the same test on tvshow.nfo in the show's folder, once per show (listed on its first episode) | No |
+| Episode number in the file name differs from Emby's | `S02E05`, `S02E05-E06` or `2x05` in the file name against Emby's season and episode | No: Identify, or rename the file |
+| Episode Emby couldn't number | Emby has no episode number for the file | No: rename like `Show S01E02.mkv` |
+| Episode is in another season's folder | `Season 02` against Emby's season; specials are left alone | No: move the file |
 | Very short / very low bitrate | under 1 minute / under 250 kbit/s | No |
 
 Checks only read the files. With **Keep a checksum of every file** (on by default) the first check reads each file in

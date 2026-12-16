@@ -30,21 +30,33 @@ namespace Emby.MediaHealth.Core
         {
             foreach (var nfo in For(videoPath))
             {
-                string why;
-                try
-                {
-                    var info = new FileInfo(nfo);
-                    if (!info.Exists) continue;
-                    if (info.Length > MaxBytes) continue;
-                    why = info.Length == 0 ? "it is empty" : Problem(File.ReadAllBytes(nfo));
-                }
-                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
-                {
-                    why = "it can't be opened: " + ex.Message;
-                }
+                var why = FileProblem(nfo);
                 if (why != null) return new Issue(Kinds.NfoBroken, $"{Path.GetFileName(nfo)}: {why}");
             }
             return null;
+        }
+
+        /// <summary>The show's own tvshow.nfo, in the show's folder.</summary>
+        public static Issue JudgeShow(string showFolder)
+        {
+            if (string.IsNullOrEmpty(showFolder)) return null;
+            var why = FileProblem(Path.Combine(showFolder, "tvshow.nfo"));
+            return why == null ? null : new Issue(Kinds.ShowNfoBroken, $"tvshow.nfo in \"{Path.GetFileName(showFolder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))}\": {why}");
+        }
+
+        /// <summary>Null when the file isn't there, is too big to be a metadata file, or reads fine.</summary>
+        public static string FileProblem(string nfo)
+        {
+            try
+            {
+                var info = new FileInfo(nfo);
+                if (!info.Exists || info.Length > MaxBytes) return null;
+                return info.Length == 0 ? "it is empty" : Problem(File.ReadAllBytes(nfo));
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                return "it can't be opened: " + ex.Message;
+            }
         }
 
         /// <summary>Null when the content is fine or not meant as XML at all.</summary>

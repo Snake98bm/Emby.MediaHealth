@@ -46,6 +46,10 @@ namespace Emby.MediaHealth.Core
         public const string YearMismatch = "year_mismatch";
         public const string TitleMismatch = "title_mismatch";
         public const string NfoBroken = "nfo_broken";
+        public const string ShowNfoBroken = "show_nfo_broken";
+        public const string EpisodeMismatch = "episode_mismatch";
+        public const string EpisodeUnnumbered = "episode_unnumbered";
+        public const string SeasonFolderMismatch = "season_folder_mismatch";
         public const string VeryShort = "very_short";
         public const string LowBitrate = "low_bitrate";
 
@@ -74,6 +78,14 @@ namespace Emby.MediaHealth.Core
             (TitleMismatch, "Matched to a different title than the folder's", "Check the title Emby shows. If it is the wrong one, use Identify in Emby. If it is right (a translated or alternative title), mark it as fine."),
             (NfoBroken, "Metadata file (.nfo) can't be read",
                 "Emby can't use this file, so the match may be lost at the next library scan. Delete the .nfo and refresh the item's metadata so Emby writes a new one, or repair the file."),
+            (ShowNfoBroken, "The show's metadata file (tvshow.nfo) can't be read",
+                "Listed once per show, on its first episode. Emby can't use this file, so the show's match may be lost at the next library scan. Delete tvshow.nfo and refresh the show's metadata so Emby writes a new one, or repair the file."),
+            (EpisodeMismatch, "Episode number in the file name differs from Emby's",
+                "Check which is right. If Emby is wrong, use Identify or Edit metadata on the episode. If the file name is wrong, rename the file. If the show is numbered another way on purpose (DVD or absolute order), mark it as fine."),
+            (EpisodeUnnumbered, "Episode Emby couldn't number",
+                "Emby doesn't know which episode this is, so it has no title or picture and sorts wrong. Rename the file like \"Show S01E02.mkv\" and rescan, or set the numbers in Edit metadata."),
+            (SeasonFolderMismatch, "Episode is in another season's folder",
+                "Move the file to the season folder Emby has it in, or correct the season in Edit metadata."),
             (VeryShort, "Very short", "Likely a sample or a partial file. Replace it."),
             (LowBitrate, "Very low bitrate", "Poor quality or partial. Consider replacing it."),
             (TestTimeout, "A play test ran out of time (not a sign of damage)", "Nothing needed: the file or the disk was slow. It is tested again at the next check."),
