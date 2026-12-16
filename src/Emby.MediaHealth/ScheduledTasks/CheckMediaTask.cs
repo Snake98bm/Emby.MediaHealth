@@ -10,6 +10,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Controller.Notifications;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Logging;
 using MediaBrowser.Model.Serialization;
@@ -28,9 +29,11 @@ namespace Emby.MediaHealth.ScheduledTasks
         private readonly IFfmpegManager _ffmpeg;
         private readonly IJsonSerializer _json;
         private readonly ILogger _emby;
+        private readonly INotificationManager _notifications;
 
-        public CheckMediaTask(ILibraryManager library, ISessionManager sessions, IFfmpegManager ffmpeg, IJsonSerializer json, ILogManager logs)
+        public CheckMediaTask(ILibraryManager library, ISessionManager sessions, IFfmpegManager ffmpeg, IJsonSerializer json, ILogManager logs, INotificationManager notifications)
         {
+            _notifications = notifications;
             _library = library;
             _sessions = sessions;
             _ffmpeg = ffmpeg;
@@ -111,6 +114,9 @@ namespace Emby.MediaHealth.ScheduledTasks
             };
             var options = new CheckOptions { ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb };
             var summary = new RunSummary { LogFile = log.FileName };
+            // For the one notification at the end of the run: what is new, and fixes that didn't work.
+            var newlyFound = new List<(string Path, string What)>();
+            var notFixed = new List<(string Path, string Reason)>();
             var lastSave = DateTime.UtcNow;
 
             for (var n = 0; n < due.Count; n++)
@@ -169,6 +175,8 @@ namespace Emby.MediaHealth.ScheduledTasks
                 // A wrong year already says "wrong match": the title is only looked at when the year fits.
                 var title = year != null ? null : Metadata.JudgeTitle(item.Path, matchedYear, MatchedNames(item));
                 if (title != null) r.Issues.Add(title);
+                state.Results.TryGetValue(item.Path, out var before);
+                var fresh = RunNotice.NewFindings(r, before, kind => state.IsIgnored(item.Path, kind));
                 state.Results[item.Path] = r;
                 summary.Checked++;
                 if (r.Issues.Count > 0)
@@ -182,8 +190,11 @@ namespace Emby.MediaHealth.ScheduledTasks
                 {
                     var why = await fixer.Fix(item.Path, state, s => Save(plugin, s), plugin.Backups, cfg.BackupFolder, TimeSpan.FromMinutes(3), ct, fixNow).ConfigureAwait(false);
                     if (why == null) summary.Fixed++;
-                    else { summary.FixFailed++; log.Warn($"Not fixed {item.Path}: {why}"); }
+                    else { summary.FixFailed++; notFixed.Add((item.Path, why)); log.Warn($"Not fixed {item.Path}: {why}"); }
+                    // What the fix put right is no longer a problem to tell anyone about.
+                    if (state.Results.TryGetValue(item.Path, out var after)) fresh = fresh.Where(f => after.Issues.Any(i => i.Kind == f.Kind)).ToList();
                 }
+                if (fresh.Count > 0) newlyFound.Add((item.Path, RunNotice.What(fresh)));
 
                 progress.Report(100.0 * (n + 1) / due.Count);
                 if (DateTime.UtcNow - lastSave > TimeSpan.FromMinutes(2))
@@ -202,6 +213,11 @@ namespace Emby.MediaHealth.ScheduledTasks
                          + (summary.Left > 0 ? $", {summary.Left} still to check" : "")
                          + (summary.StopReason != null ? $" ({summary.StopReason})" : "") + ".";
             log.Summary(LastResult);
+            if (cfg.NotifyOnFindings)
+            {
+                var (title, text) = RunNotice.Build(newlyFound, notFixed, log.FileName);
+                RunNotice.Send(_notifications, log, title, text);
+            }
         }
 
         private static bool Save(Plugin plugin, HealthState state)

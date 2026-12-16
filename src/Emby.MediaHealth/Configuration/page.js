@@ -2,7 +2,7 @@ define(['loading'], function (loading) {
     'use strict';
 
     var pluginId = '27febe6d-0e83-4dcd-a564-2cecaf4780c2';
-    var bools = ['CheckMovies', 'CheckEpisodes', 'PauseWhilePlaying', 'DecodeTests', 'AutoFixPixelShape', 'KeepChecksums', 'AutoTrimSilentTail', 'LimitFixSpeed', 'AutoUpdate', 'RestartForUpdate', 'UpdateToBeta'];
+    var bools = ['CheckMovies', 'CheckEpisodes', 'PauseWhilePlaying', 'DecodeTests', 'AutoFixPixelShape', 'KeepChecksums', 'AutoTrimSilentTail', 'LimitFixSpeed', 'NotifyOnFindings', 'AutoUpdate', 'RestartForUpdate', 'UpdateToBeta'];
     var ints = ['MaxMinutesPerRun', 'MaxReadMBps', 'ZeroSampleStepMiB', 'RecheckDays', 'KeepBackupDays', 'KeepLogDays', 'SilentBelowDb'];
     var texts = ['OnlyPathContains', 'BackupMode', 'BackupFolder'];
 

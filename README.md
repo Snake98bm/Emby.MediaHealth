@@ -48,6 +48,14 @@ up at the next run. The Backups tab restores a file; a restored file is never fi
 than 30 days (setting) are deleted at the start of a run, and only come off the list once their file is really gone.
 Run logs (`MediaHealth-*.txt` in Emby's log folder) are kept 30 days.
 
+## Notifications
+
+With **Send a notification when a run finds new problems** on (the default), a check run that finds something new
+sends one message at its end through Emby's own notifications: the files with problems they didn't have before (the
+first 10 by name, the rest counted) and fixes that failed. To get it, open Emby's Settings → Notifications, press Add,
+pick the notifier (email, Pushover, Telegram...), and tick **MediaHealth found problems** under Plugins. A run that
+finds nothing new sends nothing.
+
 Fixes run only from the **Fix ticked files** button, unless **Fix wrong pixel shapes during the scheduled run** or
 **Trim silent sound that runs on after the picture ends during the scheduled run** is on (both off by default).
 
