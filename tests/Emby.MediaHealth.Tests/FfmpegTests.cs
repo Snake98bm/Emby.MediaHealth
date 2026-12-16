@@ -216,6 +216,28 @@ public sealed class FfmpegTests : IDisposable
     }
 
     [Fact]
+    public async Task A_subtitle_running_past_the_movie_is_not_a_cut_short_file()
+    {
+        NeedFfmpeg();
+        // A Knight's Tale and five more in the Dec 2026 scan: a subtitle line minutes after the last picture.
+        var srt = Path.Combine(_dir, "late.srt");
+        File.WriteAllText(srt, "1\n00:00:01,000 --> 00:00:03,000\nhi\n\n2\n00:06:00,000 --> 00:06:02,000\nlate\n");
+        var path = Path.Combine(_dir, "latesub.mkv");
+        var made = await _runner.RunFfmpeg(new List<string> { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=150",
+            "-f", "lavfi", "-i", "sine=duration=150", "-i", srt, "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "srt", path }, CancellationToken.None);
+        Assert.True(made.Success, made.StdErr);
+
+        var r = await _checker.Check(path, new CheckOptions(), null, CancellationToken.None);
+        Assert.InRange(r.DurationSeconds, 355, 365);
+        Assert.Empty(r.Issues);
+
+        // And when the file lists no track lengths, the end test still finds the last picture.
+        var probe = await _checker.ProbeFile(path, TimeSpan.FromMinutes(1), CancellationToken.None);
+        foreach (var s in probe.streams) { s.tags = null; s.duration = null; }
+        Assert.InRange(await _checker.PictureEnd(path, probe, TimeSpan.FromMinutes(1), CancellationToken.None), 149, 151);
+    }
+
+    [Fact]
     public async Task A_silent_end_and_a_wrong_pixel_shape_are_both_fixed_with_one_backup_of_the_original()
     {
         NeedFfmpeg();

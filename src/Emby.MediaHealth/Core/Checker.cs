@@ -185,7 +185,7 @@ namespace Emby.MediaHealth.Core
             if (video != null && options.DecodeTests)
             {
                 Add(await StartTest(path, video, duration, options.ToolTimeout, ct).ConfigureAwait(false));
-                var videoEnd = (tail?.VideoEnd ?? Math.Min(video.Start + (video.Length ?? duration), probe.Start + duration)) - probe.Start;
+                var videoEnd = (tail?.VideoEnd ?? await PictureEnd(path, probe, options.ToolTimeout, ct).ConfigureAwait(false)) - probe.Start;
                 if (videoEnd > 60) Add(await DecodeTest(path, videoEnd - 20, 6, true, options.ToolTimeout, ct).ConfigureAwait(false));
             }
             return result;
@@ -308,6 +308,25 @@ namespace Emby.MediaHealth.Core
             if (video == null) return null;
             var last = await PacketEnds(path, probe.Start + probe.Duration - 30, 0, "v:0", timeout, ct).ConfigureAwait(false);
             return last != null && last.TryGetValue(video.index, out var v) ? v : (double?)null;
+        }
+
+        /// <summary>
+        /// Where the end test should look. The picture's listed end when the file lists one. Otherwise the file's end,
+        /// unless there is no picture in its last half minute: then something else makes the file look longer (a
+        /// subtitle track running past the movie: A Knight's Tale and five more in the Dec 2026 scan were called cut
+        /// short for it), and the real last picture is searched for.
+        /// </summary>
+        public async Task<double> PictureEnd(string path, Probe probe, TimeSpan timeout, CancellationToken ct)
+        {
+            var video = probe.MainVideo;
+            var end = probe.Start + probe.Duration;
+            if (video.Length.HasValue) return Math.Min(video.Start + video.Length.Value, end);
+            if (probe.Duration < 90) return end;
+            var last = await PacketEnds(path, end - 30, 0, "v:0", timeout, ct).ConfigureAwait(false);
+            if (last == null) return end;
+            // A seek past the last picture lands on the last pictures there are: one from before the seek point is the end.
+            if (last.TryGetValue(video.index, out var v)) return v >= end - 31 ? end : v;
+            return await SearchVideoEnd(path, video.index, end - 30, timeout, ct).ConfigureAwait(false) ?? end;
         }
 
         /// <summary>Halves its way to the last picture when the file doesn't say where it is: a dozen small reads.</summary>
