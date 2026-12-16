@@ -90,6 +90,10 @@ namespace Emby.MediaHealth.ScheduledTasks
             // Forget files Emby no longer lists (deleted or renamed), so the page shows only what is there.
             foreach (var gone in state.Results.Keys.Where(p => !inLibrary.Contains(p)).ToList()) state.Results.Remove(gone);
 
+            // A 3D note is done with once Emby has been told the file is 3D: no need to wait for the file's next check.
+            foreach (var known in items.Where(Is3DInEmby))
+                if (state.Results.TryGetValue(known.Path, out var had)) had.Issues.RemoveAll(i => i.Kind == Kinds.Looks3D);
+
             var due = items.Where(i => IsDue(state, i.Path, cfg)).ToList();
             log.Info($"MediaHealth: {items.Count} files in the library, {due.Count} to check now");
 
@@ -157,6 +161,8 @@ namespace Emby.MediaHealth.ScheduledTasks
                 }
                 r.Name = DisplayName(item);
                 r.ItemId = item.Id.ToString("N");
+                // Emby knows it is 3D (from the file name or the metadata editor): its odd shape is as it should be.
+                if (Is3DInEmby(item)) r.Issues.RemoveAll(i => i.Kind == Kinds.Looks3D || i.Kind == Kinds.DarOdd);
                 var (matchedName, matchedYear) = Matched(item);
                 var year = Metadata.Judge(item.Path, matchedName, matchedYear);
                 if (year != null) r.Issues.Add(year);
@@ -257,6 +263,8 @@ namespace Emby.MediaHealth.ScheduledTasks
                 .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
+
+        private static bool Is3DInEmby(BaseItem item) => item is Video v && v.Video3DFormat.HasValue;
 
         private static string DisplayName(BaseItem item) =>
             item is Episode ep ? $"{ep.SeriesName} {ep.ParentIndexNumber:00}x{ep.IndexNumber:00} {ep.Name}".Trim()

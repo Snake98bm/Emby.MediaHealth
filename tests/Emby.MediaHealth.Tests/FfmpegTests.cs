@@ -215,6 +215,38 @@ public sealed class FfmpegTests : IDisposable
         Assert.InRange(tail.Length, 44, 46);
     }
 
+    [Theory]
+    // The Little Mermaid (1989) in the Dec 2026 scan: a normal frame, tagged 1:2, the two eyes one above the other.
+    [InlineData("vstack,scale=320:180,setsar=1/2", "half top-and-bottom")]
+    // The usual side-by-side copy has square pixels and no odd shape at all: only its picture gives it away.
+    [InlineData("hstack,scale=320:180,setsar=1", "half side-by-side")]
+    public async Task A_3D_copy_gets_a_3D_note_and_not_an_odd_shape(string stack, string layout)
+    {
+        NeedFfmpeg();
+        var path = Path.Combine(_dir, "threed-" + layout.Replace(' ', '-') + ".mkv");
+        // The second eye is the first, moved a little sideways.
+        var made = await _runner.RunFfmpeg(new List<string> { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "mandelbrot=size=320x180:rate=12",
+            "-f", "lavfi", "-i", "sine=duration=70", "-vf", "split[a][b];[b]crop=iw-6:ih:6:0,pad=iw+6:ih[c];[a][c]" + stack,
+            "-t", "70", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", path }, CancellationToken.None);
+        Assert.True(made.Success, made.StdErr);
+
+        var r = await _checker.Check(path, new CheckOptions(), null, CancellationToken.None);
+        var issue = Assert.Single(r.Issues);
+        Assert.Equal(Kinds.Looks3D, issue.Kind);
+        Assert.Contains(layout, issue.Detail);
+    }
+
+    [Fact]
+    public async Task An_ordinary_film_gets_no_3D_note()
+    {
+        NeedFfmpeg();
+        var path = Path.Combine(_dir, "flat.mkv");
+        var made = await _runner.RunFfmpeg(new List<string> { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "mandelbrot=size=320x180:rate=12",
+            "-f", "lavfi", "-i", "sine=duration=70", "-t", "70", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", path }, CancellationToken.None);
+        Assert.True(made.Success, made.StdErr);
+        Assert.Empty((await _checker.Check(path, new CheckOptions(), null, CancellationToken.None)).Issues);
+    }
+
     [Fact]
     public async Task A_subtitle_running_past_the_movie_is_not_a_cut_short_file()
     {

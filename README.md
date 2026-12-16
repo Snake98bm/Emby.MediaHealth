@@ -15,6 +15,7 @@ An Emby plugin that checks movie and TV files for problems and fixes the ones it
 | Wrong pixel shape (squished on a Roku) | the H.264/HEVC header's sample aspect ratio (ffmpeg `trace_headers`) against the container's | **Yes**, by stream copy, no re-encode |
 | Pixel shape a hair off square (19999:20000, 481:480) | same | **Yes**, set to 1:1 |
 | Unusual picture shape | display aspect under 1.2 or over 2.8 | No: check by eye |
+| A 3D copy that Emby doesn't know is 3D | in 3 or more of 5 frames the top half of the picture matches the bottom half (or the left the right); gone once Emby's 3D format is set | No: set the 3D format in Emby |
 | Matched to a title from another year | the nearest folder named like `Title (1986)` against Emby's year (the show's year for episodes) | No: use Identify in Emby |
 | Very short / very low bitrate | under 1 minute / under 250 kbit/s | No |
 

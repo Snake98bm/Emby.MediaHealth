@@ -41,6 +41,7 @@ namespace Emby.MediaHealth.Core
         public const string SarMismatch = "sar_mismatch";
         public const string SarOdd = "sar_odd";
         public const string DarOdd = "dar_odd";
+        public const string Looks3D = "looks_3d";
         public const string YearMismatch = "year_mismatch";
         public const string VeryShort = "very_short";
         public const string LowBitrate = "low_bitrate";
@@ -64,6 +65,8 @@ namespace Emby.MediaHealth.Core
             (SarMismatch, "Pixel shape disagrees (can squish on Roku)", "Remux and set the pixel shape (h264_metadata or hevc_metadata bsf), no re-encode."),
             (SarOdd, "Pixel shape almost but not exactly square", "Remux with the pixel shape set to 1:1, no re-encode."),
             (DarOdd, "Unusual picture shape", "Check it plays the right shape. Fix the pixel shape by remux if not."),
+            (Looks3D, "A 3D copy that Emby doesn't know is 3D",
+                "In Emby use Edit metadata and set the 3D format, or add .3D.HTAB (top and bottom) or .3D.HSBS (side by side) to the file name. This note goes away once Emby knows. If it is not 3D, mark it as fine."),
             (YearMismatch, "Matched to a title from another year", "Use Identify in Emby with the right title and year."),
             (VeryShort, "Very short", "Likely a sample or a partial file. Replace it."),
             (LowBitrate, "Very low bitrate", "Poor quality or partial. Consider replacing it."),
