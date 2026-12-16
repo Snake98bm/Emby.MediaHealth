@@ -208,6 +208,14 @@ namespace Emby.MediaHealth
             return dto;
         }
 
+        /// <summary>No tick box where the fix would only say no: an AVI, or video that isn't H.264 or HEVC.</summary>
+        internal static bool Fixable(string kind, string path, string video)
+        {
+            if (kind == Kinds.AudioTailSilent) return TailTrimmer.CannotFix(path) == null;
+            var codec = (video ?? "").Split(' ')[0];
+            return SarFixer.CannotFix(path, codec) == null;
+        }
+
         private static List<string> Lines(string text) =>
             (text ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
@@ -243,7 +251,7 @@ namespace Emby.MediaHealth
                         Detail = x.Issue.Detail,
                         SizeGiB = Math.Round((x.Result.Stamp?.Size ?? 0) / 1073741824.0, 1),
                         Ignored = x.Ignored,
-                        CanFix = Kinds.CanFix(g.Key) && !state.IsRestored(x.Path)
+                        CanFix = Kinds.CanFix(g.Key) && !state.IsRestored(x.Path) && Fixable(g.Key, x.Path, x.Result.Video)
                     }).ToList()
                 }).ToList();
 

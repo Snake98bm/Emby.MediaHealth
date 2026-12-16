@@ -185,7 +185,7 @@ namespace Emby.MediaHealth.Core
             if (video != null && options.DecodeTests)
             {
                 Add(await StartTest(path, video, duration, options.ToolTimeout, ct).ConfigureAwait(false));
-                var videoEnd = (tail?.VideoEnd ?? Math.Min(video.Start + (video.Length ?? duration), probe.Start + duration)) - probe.Start;
+                var videoEnd = (tail?.VideoEnd ?? await PictureEnd(path, probe, options.ToolTimeout, ct).ConfigureAwait(false)) - probe.Start;
                 if (videoEnd > 60) Add(await DecodeTest(path, videoEnd - 20, 6, true, options.ToolTimeout, ct).ConfigureAwait(false));
             }
             return result;
@@ -210,9 +210,9 @@ namespace Emby.MediaHealth.Core
         }
 
         /// <summary>
-        /// The first seconds. Some MP4s give no picture in a 6-second test from 0:00 and play fine (Aladdin, Jaws in
-        /// the Dec 2026 scan), so before it is called damage the test is tried again over 30 seconds, and then a
-        /// minute in: a file that plays there is listed to look at, not as "won't play".
+        /// The first seconds, read from the first packet (see <see cref="DecodeArgs"/>). Before no picture is called
+        /// damage the test is tried again over 30 seconds, and then a minute in: a file that plays there is listed to
+        /// look at, not as "won't play".
         /// </summary>
         private async Task<Issue> StartTest(string path, ProbeStream video, double duration, TimeSpan timeout, CancellationToken ct)
         {
@@ -230,13 +230,23 @@ namespace Emby.MediaHealth.Core
             return first;
         }
 
+        /// <summary>
+        /// A test from the very start reads from the first packet, with no seek. With "-ss 0" ffmpeg seeks to the first
+        /// keyframe and then drops what it decodes: an MP4 that opens with a stray packet before its first keyframe
+        /// (Aladdin, Jaws, Predator in the Dec 2026 scan) gave 0 frames in 6 seconds that way, and 140 without it.
+        /// </summary>
+        public static List<string> DecodeArgs(string path, double start, int seconds)
+        {
+            var args = new List<string> { "-nostdin", "-hide_banner", "-loglevel", "error" };
+            if (start >= 1) { args.Add("-ss"); args.Add(start.ToString("0.00", CultureInfo.InvariantCulture)); }
+            args.AddRange(new[] { "-i", path, "-t", seconds.ToString(CultureInfo.InvariantCulture), "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-progress", "pipe:1", "-" });
+            return args;
+        }
+
         private async Task<Issue> DecodeTest(string path, double start, int seconds, bool atEnd, TimeSpan timeout, CancellationToken ct)
         {
-            var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(new List<string>
-            {
-                "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", start.ToString("0.00", CultureInfo.InvariantCulture),
-                "-i", path, "-t", seconds.ToString(CultureInfo.InvariantCulture), "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-progress", "pipe:1", "-"
-            }, t), timeout, ct).ConfigureAwait(false);
+            var args = DecodeArgs(path, start, seconds);
+            var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(args, t), timeout, ct).ConfigureAwait(false);
             // Too slow is not damage (a 17 GB file over a busy share): it gets its own "ran out of time" finding.
             if (r == null) return new Issue(Kinds.TestTimeout, (atEnd ? "last 20 s" : "first seconds") + ": the play test took longer than " + AudioTail.Span(timeout.TotalSeconds));
             return Decode.Judge(atEnd, r.ExitCode, r.StdOut, r.StdErr);
@@ -298,6 +308,25 @@ namespace Emby.MediaHealth.Core
             if (video == null) return null;
             var last = await PacketEnds(path, probe.Start + probe.Duration - 30, 0, "v:0", timeout, ct).ConfigureAwait(false);
             return last != null && last.TryGetValue(video.index, out var v) ? v : (double?)null;
+        }
+
+        /// <summary>
+        /// Where the end test should look. The picture's listed end when the file lists one. Otherwise the file's end,
+        /// unless there is no picture in its last half minute: then something else makes the file look longer (a
+        /// subtitle track running past the movie: A Knight's Tale and five more in the Dec 2026 scan were called cut
+        /// short for it), and the real last picture is searched for.
+        /// </summary>
+        public async Task<double> PictureEnd(string path, Probe probe, TimeSpan timeout, CancellationToken ct)
+        {
+            var video = probe.MainVideo;
+            var end = probe.Start + probe.Duration;
+            if (video.Length.HasValue) return Math.Min(video.Start + video.Length.Value, end);
+            if (probe.Duration < 90) return end;
+            var last = await PacketEnds(path, end - 30, 0, "v:0", timeout, ct).ConfigureAwait(false);
+            if (last == null) return end;
+            // A seek past the last picture lands on the last pictures there are: one from before the seek point is the end.
+            if (last.TryGetValue(video.index, out var v)) return v >= end - 31 ? end : v;
+            return await SearchVideoEnd(path, video.index, end - 30, timeout, ct).ConfigureAwait(false) ?? end;
         }
 
         /// <summary>Halves its way to the last picture when the file doesn't say where it is: a dozen small reads.</summary>

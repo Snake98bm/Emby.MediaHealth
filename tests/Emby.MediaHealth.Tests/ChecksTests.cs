@@ -37,15 +37,47 @@ public class ChecksTests
     [InlineData("1:1", "481:480", "1:1")]
     [InlineData("127893:128000", "3586:3589", "1:1")]
     [InlineData("1283:1280", "405:404", "1:1")]
-    // Not square: two spellings of the same anamorphic shape. The simpler one is kept, not the odd one.
-    [InlineData("319:359", "8:9", "8:9")]
-    [InlineData("8:9", "319:359", "8:9")]
+    [InlineData("999:1000", "999:1000", "1:1")]
+    [InlineData("1071:1072", "1071:1072", "1:1")]
+    [InlineData("1023:1024", "1023:1024", "1:1")]
     public void Scan_pixel_shapes_get_a_sure_target(string file, string video, string target)
     {
         Assert.Equal(Ratio.Parse(target), SarFixer.Target(Ratio.Parse(file), Ratio.Parse(video), out var sure));
         Assert.True(sure);
         var issue = Assert.Single(Aspect.Judge(Ratio.Parse(file), Ratio.Parse(video), 1920, 1080));
         Assert.Contains("the fix sets both to " + target, issue.Detail);
+    }
+
+    // Two spellings of the same anamorphic shape: 21 of the scan's 26 "mismatch" findings, none a real problem.
+    [Theory]
+    [InlineData("41:45", "4320:4739")]
+    [InlineData("319:359", "8:9")]
+    [InlineData("5171:3840", "540:401")]
+    public void The_same_not_square_shape_spelled_twice_is_not_a_finding(string file, string video)
+    {
+        Assert.Null(SarFixer.Target(Ratio.Parse(file), Ratio.Parse(video)));
+        Assert.Empty(Aspect.Judge(Ratio.Parse(file), Ratio.Parse(video), 720, 480));
+    }
+
+    [Fact]
+    public void Old_avi_mp3_packet_errors_are_not_picture_errors()
+    {
+        // Fun and Fancy Free, Make Mine Music, Barnyard 2 in the scan.
+        var noise = string.Join("\n", Enumerable.Repeat("[mp3float @ 0x5f] Header missing\n[aist#0:1/mp3 @ 0x5f] Error submitting packet to decoder: Invalid data found when processing input", 4));
+        Assert.Null(Decode.Judge(false, 0, "frame=100\n", noise));
+        // The same message on the picture still counts.
+        var video = string.Join("\n", Enumerable.Repeat("[vist#0:0/h264 @ 0x5f] Error submitting packet to decoder: Invalid data found when processing input", 4));
+        Assert.Equal(Kinds.DecodeErrors, Decode.Judge(false, 0, "frame=100\n", video).Kind);
+    }
+
+    [Fact]
+    public void A_tick_box_is_only_offered_where_the_fix_can_run()
+    {
+        Assert.True(Api.Fixable(Kinds.SarOdd, "/m/Sing (2016).mp4", "h264 1280x682"));
+        Assert.False(Api.Fixable(Kinds.SarOdd, "/m/Smart House (1999).avi", "mpeg4 592x448"));
+        Assert.False(Api.Fixable(Kinds.SarOdd, "/m/x.mkv", "mpeg2video 720x480"));
+        Assert.True(Api.Fixable(Kinds.AudioTailSilent, "/m/x.mkv", "mpeg2video 720x480"));
+        Assert.False(Api.Fixable(Kinds.AudioTailSilent, "/m/Open Season (2006).m2ts", "h264 1920x1080"));
     }
 
     [Fact]
@@ -272,6 +304,17 @@ public class ChecksTests
     }
 
     [Fact]
+    public void The_start_test_reads_from_the_first_packet_without_a_seek()
+    {
+        // Aladdin, Jaws, Predator: "-ss 0.00" gave 0 frames in 6 s, no "-ss" gave 140.
+        Assert.DoesNotContain("-ss", Checker.DecodeArgs("a.mp4", 0, 6));
+        Assert.DoesNotContain("-ss", Checker.DecodeArgs("a.mp4", 0.125, 6));
+        var later = Checker.DecodeArgs("a.mp4", 60, 6);
+        Assert.Equal("60.00", later[later.IndexOf("-ss") + 1]);
+        Assert.True(later.IndexOf("-ss") < later.IndexOf("-i"));
+    }
+
+    [Fact]
     public void Decode_results()
     {
         Assert.Equal(Kinds.TruncatedEnd, Decode.Judge(true, 0, "frame=0\nprogress=end", "[matroska] File ended prematurely")!.Kind);
@@ -298,8 +341,10 @@ public class ChecksTests
     public void Size_checks()
     {
         Assert.Contains(Metadata.Size(1_000_000, 6000, true, "a.mkv"), i => i.Kind == Kinds.LowBitrate);
-        Assert.Contains(Metadata.Size(50_000_000, 60, true, "a.mkv"), i => i.Kind == Kinds.VeryShort);
-        Assert.Empty(Metadata.Size(50_000_000, 60, true, "a-sample.mkv"));
+        Assert.Contains(Metadata.Size(5_000_000, 8, true, "a.mkv"), i => i.Kind == Kinds.VeryShort);
+        Assert.Empty(Metadata.Size(5_000_000, 8, true, "a-sample.mkv"));
+        // A real short film (113 s) is not a stub.
+        Assert.Empty(Metadata.Size(50_000_000, 113, true, "Pixar Shorts/short.m4v"));
         Assert.Empty(Metadata.Size(4_000_000_000, 6000, true, "a.mkv"));
     }
 

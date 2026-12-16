@@ -310,7 +310,9 @@ namespace Emby.MediaHealth.Core
             var c = container ?? new Ratio(1, 1);
             var target = SarFixer.Target(container, bitstream, out var sure);
             var fix = target == null ? "" : sure ? $"; the fix sets both to {target}" : $"; more than 1% apart, so check which is right by eye (the Fix button sets both to {target})";
-            if (bitstream.HasValue && !bitstream.Value.Equals(c))
+            // Two not-square values within 1% of each other are the same shape spelled twice: not a finding (the
+            // Dec 2026 scan listed 19 DVD extras at 41:45 against 4320:4739, 0.05% apart).
+            if (bitstream.HasValue && !bitstream.Value.Equals(c) && target != null)
                 yield return new Issue(Kinds.SarMismatch, string.Format(CultureInfo.InvariantCulture,
                     "file says pixel shape {0}, the video itself says {1} ({2:0.00}% apart){3}", c, bitstream.Value,
                     Math.Abs(c.Value / bitstream.Value.Value - 1) * 100, fix));
@@ -336,7 +338,7 @@ namespace Emby.MediaHealth.Core
             @"decode_slice_header|concealing|Last message repeated|Invalid NAL unit size|error while decoding MB|" +
             @"top block unavailable|left block unavailable|SEI type|Application provided invalid|" +
             // Old AVIs: MP3 audio that starts mid-frame, and a first picture that is not a keyframe. They play.
-            @"Header missing|first frame is no keyframe",
+            @"Header missing|first frame is no keyframe|aist#[^\]]*\] Error submitting packet to decoder",
             RegexOptions.Compiled);
 
         public static int Frames(string progress)
@@ -396,7 +398,8 @@ namespace Emby.MediaHealth.Core
             if (!hasVideo || durationSeconds <= 0) yield break;
             var kbps = bytes * 8 / durationSeconds / 1000;
             if (kbps < 250) yield return new Issue(Kinds.LowBitrate, string.Format(CultureInfo.InvariantCulture, "{0:0} kbit/s overall", kbps));
-            if (durationSeconds < 120 && !Regex.IsMatch(path ?? "", "sample|trailer|extra|featurette", RegexOptions.IgnoreCase))
+            // Under a minute: real short films run longer (a 113 s Pixar short was listed at the old 2-minute mark).
+            if (durationSeconds < 60 && !Regex.IsMatch(path ?? "", "sample|trailer|extra|featurette", RegexOptions.IgnoreCase))
                 yield return new Issue(Kinds.VeryShort, string.Format(CultureInfo.InvariantCulture, "{0:0} s long", durationSeconds));
         }
     }
