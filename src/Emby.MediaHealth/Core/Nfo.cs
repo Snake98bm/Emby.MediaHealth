@@ -1,0 +1,93 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Xml;
+
+namespace Emby.MediaHealth.Core
+{
+    /// <summary>
+    /// The metadata file next to a video. Emby reads it as XML; one that is empty or cut short is skipped without a
+    /// word, and the item's match can then be lost (Escape Room: Tournament of Champions, Tremors 2 in the Dec 2026
+    /// scan). A plain-text .nfo (a release note, or just a link) is not Emby's and is left alone.
+    /// </summary>
+    public static class Nfo
+    {
+        public const int MaxBytes = 4 * 1024 * 1024;
+        private static readonly string[] Roots = { "movie", "episodedetails", "tvshow", "musicvideo", "video" };
+
+        /// <summary>The .nfo files Emby would read for this video: one named like it, and movie.nfo in its folder.</summary>
+        public static IEnumerable<string> For(string videoPath)
+        {
+            var dir = Path.GetDirectoryName(videoPath);
+            if (string.IsNullOrEmpty(dir)) yield break;
+            yield return Path.Combine(dir, Path.GetFileNameWithoutExtension(videoPath) + ".nfo");
+            yield return Path.Combine(dir, "movie.nfo");
+        }
+
+        public static Issue Judge(string videoPath)
+        {
+            foreach (var nfo in For(videoPath))
+            {
+                string why;
+                try
+                {
+                    var info = new FileInfo(nfo);
+                    if (!info.Exists) continue;
+                    if (info.Length > MaxBytes) continue;
+                    why = info.Length == 0 ? "it is empty" : Problem(File.ReadAllBytes(nfo));
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    why = "it can't be opened: " + ex.Message;
+                }
+                if (why != null) return new Issue(Kinds.NfoBroken, $"{Path.GetFileName(nfo)}: {why}");
+            }
+            return null;
+        }
+
+        /// <summary>Null when the content is fine or not meant as XML at all.</summary>
+        public static string Problem(byte[] content)
+        {
+            if (content.Length > 0 && content.All(b => b == 0)) return "it holds only zeros";
+            var text = Decode(content).Trim('﻿', ' ', '\t', '\r', '\n', '\0');
+            if (text.Length == 0) return "it is empty";
+            // Not XML from its first character: a release note or a bare link, which Emby doesn't treat as metadata.
+            if (text[0] != '<') return null;
+            var first = Parse(text);
+            if (first == null) return null;
+            // Kodi allows a link on a line after the XML: judge the XML up to its closing tag.
+            foreach (var root in Roots)
+            {
+                var close = "</" + root + ">";
+                var at = text.LastIndexOf(close, StringComparison.OrdinalIgnoreCase);
+                if (at > 0 && Parse(text.Substring(0, at + close.Length)) == null) return null;
+            }
+            return "it is not readable XML (" + first + ")";
+        }
+
+        private static string Decode(byte[] content)
+        {
+            if (content.Length >= 2 && ((content[0] == 0xFF && content[1] == 0xFE) || (content[0] == 0xFE && content[1] == 0xFF)))
+                return (content[0] == 0xFF ? Encoding.Unicode : Encoding.BigEndianUnicode).GetString(content, 2, content.Length - 2);
+            return Encoding.UTF8.GetString(content);
+        }
+
+        private static string Parse(string xml)
+        {
+            try
+            {
+                var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null, CheckCharacters = false };
+                using (var reader = XmlReader.Create(new StringReader(xml), settings))
+                    while (reader.Read()) { }
+                return null;
+            }
+            catch (XmlException ex)
+            {
+                var message = ex.Message;
+                return message.Length > 120 ? message.Substring(0, 120) : message;
+            }
+        }
+    }
+}

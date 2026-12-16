@@ -166,6 +166,9 @@ namespace Emby.MediaHealth.ScheduledTasks
                 var (matchedName, matchedYear) = Matched(item);
                 var year = Metadata.Judge(item.Path, matchedName, matchedYear);
                 if (year != null) r.Issues.Add(year);
+                // A wrong year already says "wrong match": the title is only looked at when the year fits.
+                var title = year != null ? null : Metadata.JudgeTitle(item.Path, matchedYear, MatchedNames(item));
+                if (title != null) r.Issues.Add(title);
                 state.Results[item.Path] = r;
                 summary.Checked++;
                 if (r.Issues.Count > 0)
@@ -262,6 +265,13 @@ namespace Emby.MediaHealth.ScheduledTasks
                 .Select(g => g.First())
                 .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
                 .ToList();
+        }
+
+        private static string[] MatchedNames(BaseItem item)
+        {
+            BaseItem named = item is Episode ep ? (BaseItem)ep.Series : item;
+            if (named == null) return new[] { (item as Episode)?.SeriesName };
+            return new[] { named.Name, named.OriginalTitle, named.SortName };
         }
 
         private static bool Is3DInEmby(BaseItem item) => item is Video v && v.Video3DFormat.HasValue;

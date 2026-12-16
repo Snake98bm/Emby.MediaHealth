@@ -174,6 +174,8 @@ namespace Emby.MediaHealth.Core
             // Many files list a longer length than their picture has because the sound runs on past it (Finding Nemo,
             // Alien in the Dec 2026 scan). That is not a cut-short file: it gets its own finding, and the end test
             // below starts from the picture's own end.
+            Add(Nfo.Judge(path));
+
             TailInfo tail = null;
             if (video != null)
             {
