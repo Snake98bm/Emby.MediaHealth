@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 
@@ -43,6 +44,13 @@ namespace Emby.MediaHealth.Core
         public const string DarOdd = "dar_odd";
         public const string Looks3D = "looks_3d";
         public const string YearMismatch = "year_mismatch";
+        public const string TitleMismatch = "title_mismatch";
+        public const string NfoBroken = "nfo_broken";
+        public const string ShowNfoBroken = "show_nfo_broken";
+        public const string EpisodeMismatch = "episode_mismatch";
+        public const string EpisodeUnnumbered = "episode_unnumbered";
+        public const string SeasonFolderMismatch = "season_folder_mismatch";
+        public const string DuplicateEpisode = "duplicate_episode";
         public const string VeryShort = "very_short";
         public const string LowBitrate = "low_bitrate";
 
@@ -68,6 +76,19 @@ namespace Emby.MediaHealth.Core
             (Looks3D, "A 3D copy that Emby doesn't know is 3D",
                 "In Emby use Edit metadata and set the 3D format, or add .3D.HTAB (top and bottom) or .3D.HSBS (side by side) to the file name. This note goes away once Emby knows. If it is not 3D, mark it as fine."),
             (YearMismatch, "Matched to a title from another year", "Use Identify in Emby with the right title and year."),
+            (TitleMismatch, "Matched to a different title than the folder's", "Check the title Emby shows. If it is the wrong one, use Identify in Emby. If it is right (a translated or alternative title), mark it as fine."),
+            (NfoBroken, "Metadata file (.nfo) can't be read",
+                "Emby can't use this file, so the match may be lost at the next library scan. Delete the .nfo and refresh the item's metadata so Emby writes a new one, or repair the file."),
+            (ShowNfoBroken, "The show's metadata file (tvshow.nfo) can't be read",
+                "Listed once per show, on its first episode. Emby can't use this file, so the show's match may be lost at the next library scan. Delete tvshow.nfo and refresh the show's metadata so Emby writes a new one, or repair the file."),
+            (EpisodeMismatch, "Episode number in the file name differs from Emby's",
+                "Check which is right. If Emby is wrong, use Identify or Edit metadata on the episode. If the file name is wrong, rename the file. If the show is numbered another way on purpose (DVD or absolute order), mark it as fine."),
+            (EpisodeUnnumbered, "Episode Emby couldn't number",
+                "Emby doesn't know which episode this is, so it has no title or picture and sorts wrong. Rename the file like \"Show S01E02.mkv\" and rescan, or set the numbers in Edit metadata."),
+            (SeasonFolderMismatch, "Episode is in another season's folder",
+                "Move the file to the season folder Emby has it in, or correct the season in Edit metadata."),
+            (DuplicateEpisode, "The same episode twice",
+                "Two files Emby has as the same episode, with the same picture size and no version word (Remastered, 1080p...) to tell them apart. Look at both and keep what you want; a short one is usually a leftover sample. Nothing is deleted for you. If both should stay, mark it as fine."),
             (VeryShort, "Very short", "Likely a sample or a partial file. Replace it."),
             (LowBitrate, "Very low bitrate", "Poor quality or partial. Consider replacing it."),
             (TestTimeout, "A play test ran out of time (not a sign of damage)", "Nothing needed: the file or the disk was slow. It is tested again at the next check."),
@@ -394,6 +415,66 @@ namespace Emby.MediaHealth.Core
             if (folderYear == null || matchedYear == null || matchedYear <= 0) return null;
             if (Math.Abs(folderYear.Value - matchedYear.Value) <= 1) return null;
             return new Issue(Kinds.YearMismatch, $"folder \"{folder}\" but Emby has {matchedName} ({matchedYear})");
+        }
+
+        private static readonly Regex NotWord = new Regex(@"[^\p{L}\p{Nd}]+", RegexOptions.Compiled);
+        private static readonly HashSet<string> Small = new HashSet<string> { "the", "a", "an", "and", "of", "part", "episode", "vol", "volume" };
+        private static readonly Dictionary<string, string> Numbers = new Dictionary<string, string>
+        {
+            { "ii", "2" }, { "iii", "3" }, { "iv", "4" }, { "v", "5" }, { "vi", "6" }, { "vii", "7" }, { "viii", "8" }, { "ix", "9" },
+            { "one", "1" }, { "two", "2" }, { "three", "3" }, { "four", "4" }, { "five", "5" }, { "six", "6" }, { "seven", "7" }, { "eight", "8" }, { "nine", "9" }
+        };
+
+        /// <summary>The words of a title that tell it from another: lower case, no accents or punctuation, "III" and "three" as 3.</summary>
+        public static List<string> Words(string title)
+        {
+            var plain = new StringBuilder();
+            foreach (var ch in (title ?? "").Replace("&", " and ").Normalize(NormalizationForm.FormD))
+                if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.NonSpacingMark) plain.Append(ch);
+            // "Mater's" is one word, not "mater" and "s".
+            var text = plain.ToString().ToLowerInvariant().Replace("'", "").Replace("\u2019", "");
+            return NotWord.Split(text).Where(w => w.Length > 0 && !Small.Contains(w))
+                .Select(w => Numbers.TryGetValue(w, out var n) ? n : w).ToList();
+        }
+
+        /// <summary>
+        /// Two titles are the same film when one opens or closes the other ("Star Wars" in "Star Wars: Episode IV - A
+        /// New Hope"), or when most words are shared. A different number ("III" against "II") is a different film.
+        /// </summary>
+        public static bool SameTitle(string a, string b)
+        {
+            var x = Words(a);
+            var y = Words(b);
+            if (x.Count == 0 || y.Count == 0) return true;
+            bool Digits(string w) => w.All(char.IsDigit);
+            var nx = x.Where(Digits).ToList();
+            var ny = y.Where(Digits).ToList();
+            if (nx.Count > 0 && ny.Count > 0 && !nx.SequenceEqual(ny)) return false;
+            if (string.Join("", x) == string.Join("", y)) return true;
+            var shared = x.Intersect(y).Count();
+            // The shorter title opens the longer one, or (two words or more) closes it: "Room" alone doesn't make
+            // "Escape Room" the same film as "The Room".
+            var shorter = x.Count <= y.Count ? x : y;
+            var longer = x.Count <= y.Count ? y : x;
+            if (longer.Take(shorter.Count).SequenceEqual(shorter)) return true;
+            if (shorter.Count >= 2 && longer.Skip(longer.Count - shorter.Count).SequenceEqual(shorter)) return true;
+            return shared * 2 >= Math.Max(x.Distinct().Count(), y.Distinct().Count()) && shared >= 2;
+        }
+
+        /// <summary>
+        /// The folder is named for one title and Emby matched another (NeverEnding Story III, Mater's Tall Tales in the
+        /// Dec 2026 scan; the year check misses a wrong title from the same year). Any of Emby's names for the item
+        /// may match: its title, its original title, its sort title.
+        /// </summary>
+        public static Issue JudgeTitle(string path, int? matchedYear, params string[] matchedNames)
+        {
+            var (folderYear, folder) = FolderYear(path);
+            if (folderYear == null || folder == null) return null;
+            var folderTitle = YearInName.Split(folder)[0].Trim();
+            var names = (matchedNames ?? new string[0]).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
+            if (folderTitle.Length == 0 || names.Count == 0) return null;
+            if (names.Any(n => SameTitle(folderTitle, n))) return null;
+            return new Issue(Kinds.TitleMismatch, $"folder \"{folder}\" but Emby has {names[0]}" + (matchedYear > 0 ? $" ({matchedYear})" : ""));
         }
 
         public static IEnumerable<Issue> Size(long bytes, double durationSeconds, bool hasVideo, string path)

@@ -55,6 +55,12 @@ namespace Emby.MediaHealth
 
         public int KeepLogDays { get; set; } = 30;
 
+        /// <summary>
+        /// One notification at the end of a check run that found new problems, through Emby's own notifications
+        /// (Settings → Notifications): it goes where the admin ticked the event "MediaHealth found problems".
+        /// </summary>
+        public bool NotifyOnFindings { get; set; } = true;
+
         /// <summary>Install a newer release from GitHub at the daily update check. Off: only "Install now" installs.</summary>
         public bool AutoUpdate { get; set; } = true;
 

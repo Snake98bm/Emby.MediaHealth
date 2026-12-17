@@ -341,6 +341,71 @@ public class ChecksTests
         Assert.False(Kinds.CanFix(Kinds.Looks3D));
     }
 
+    [Theory]
+    [InlineData("The NeverEnding Story III (1994)", "The NeverEnding Story III")]
+    [InlineData("The NeverEnding Story III (1994)", "The Neverending Story 3: Escape from Fantasia")]
+    [InlineData("Star Wars (1977)", "Star Wars: Episode IV - A New Hope")]
+    [InlineData("Amelie (2001)", "Amélie")]
+    [InlineData("Mater's Tall Tales (2008)", "Cars Toon: Mater’s Tall Tales")]
+    [InlineData("Fast and Furious 6 (2013)", "Fast & Furious 6")]
+    [InlineData("WALL-E (2008)", "WALL·E")]
+    [InlineData("Spider-Man (2002)", "Spiderman")]
+    public void The_same_title_written_another_way_is_not_a_wrong_match(string folder, string emby) =>
+        Assert.Null(Metadata.JudgeTitle(Path.Combine("share", "Movies", folder, "a.mkv"), 2000, emby));
+
+    [Theory]
+    [InlineData("Mater's Tall Tales (2008)", "Tall Tale")]
+    [InlineData("The NeverEnding Story III (1994)", "The NeverEnding Story II: The Next Chapter")]
+    [InlineData("Escape Room (2019)", "The Room")]
+    [InlineData("Jaws (1975)", "Rocky")]
+    public void Another_title_from_the_same_year_is_a_wrong_match(string folder, string emby)
+    {
+        var issue = Metadata.JudgeTitle(Path.Combine("share", "Movies", folder, "a.mkv"), 1994, emby);
+        Assert.Equal(Kinds.TitleMismatch, issue!.Kind);
+        Assert.Contains($"folder \"{folder}\" but Emby has {emby} (1994)", issue.Detail);
+    }
+
+    [Fact]
+    public void Any_of_Embys_names_may_match_and_a_folder_without_a_year_is_not_judged()
+    {
+        var p = Path.Combine("share", "Movies", "Spirited Away (2001)", "a.mkv");
+        Assert.Null(Metadata.JudgeTitle(p, 2001, "千と千尋の神隠し", null, "Spirited Away"));
+        Assert.NotNull(Metadata.JudgeTitle(p, 2001, "千と千尋の神隠し", null, ""));
+        Assert.Null(Metadata.JudgeTitle(Path.Combine("share", "Movies", "Home videos", "a.mkv"), 2001, "Jaws"));
+        Assert.Null(Metadata.JudgeTitle(p, 2001));
+    }
+
+    [Fact]
+    public void A_broken_nfo_is_found_and_a_plain_text_one_is_left_alone()
+    {
+        byte[] B(string t) => System.Text.Encoding.UTF8.GetBytes(t);
+        Assert.Null(Nfo.Problem(B("<?xml version=\"1.0\"?>\n<movie><title>Jaws</title></movie>")));
+        Assert.Null(Nfo.Problem(B("\uFEFF<movie><title>Jaws &amp; co</title></movie>\nhttps://www.imdb.com/title/tt0073195/")));
+        Assert.Null(Nfo.Problem(B("Release notes\n  ripped by <someone>\n")));
+        Assert.Null(Nfo.Problem(B("https://www.imdb.com/title/tt0073195/")));
+        Assert.Contains("not readable XML", Nfo.Problem(B("<movie><title>Tremors 2</title><plot>Cut sho")));
+        Assert.Contains("not readable XML", Nfo.Problem(B("<movie><title>A & B</title></movie>")));
+        Assert.Equal("it is empty", Nfo.Problem(B("  \n")));
+        Assert.Equal("it holds only zeros", Nfo.Problem(new byte[512]));
+
+        var dir = Path.Combine(Path.GetTempPath(), "mh-nfo-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var video = Path.Combine(dir, "Tremors 2 (1996).mkv");
+            Assert.Null(Nfo.Judge(video));
+            File.WriteAllText(Path.Combine(dir, "Tremors 2 (1996).nfo"), "<movie><title>Tremors 2</title>");
+            var issue = Nfo.Judge(video);
+            Assert.Equal(Kinds.NfoBroken, issue!.Kind);
+            Assert.StartsWith("Tremors 2 (1996).nfo: it is not readable XML", issue.Detail);
+            File.WriteAllText(Path.Combine(dir, "Tremors 2 (1996).nfo"), "<movie><title>Tremors 2</title></movie>");
+            Assert.Null(Nfo.Judge(video));
+            File.WriteAllText(Path.Combine(dir, "movie.nfo"), "");
+            Assert.Equal("movie.nfo: it is empty", Nfo.Judge(video)!.Detail);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     [Fact]
     public void Decode_results()
     {

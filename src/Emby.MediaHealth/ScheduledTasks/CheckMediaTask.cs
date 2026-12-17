@@ -10,6 +10,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Controller.Notifications;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Logging;
 using MediaBrowser.Model.Serialization;
@@ -28,9 +29,11 @@ namespace Emby.MediaHealth.ScheduledTasks
         private readonly IFfmpegManager _ffmpeg;
         private readonly IJsonSerializer _json;
         private readonly ILogger _emby;
+        private readonly INotificationManager _notifications;
 
-        public CheckMediaTask(ILibraryManager library, ISessionManager sessions, IFfmpegManager ffmpeg, IJsonSerializer json, ILogManager logs)
+        public CheckMediaTask(ILibraryManager library, ISessionManager sessions, IFfmpegManager ffmpeg, IJsonSerializer json, ILogManager logs, INotificationManager notifications)
         {
+            _notifications = notifications;
             _library = library;
             _sessions = sessions;
             _ffmpeg = ffmpeg;
@@ -94,6 +97,31 @@ namespace Emby.MediaHealth.ScheduledTasks
             foreach (var known in items.Where(Is3DInEmby))
                 if (state.Results.TryGetValue(known.Path, out var had)) had.Issues.RemoveAll(i => i.Kind == Kinds.Looks3D);
 
+            // A show's tvshow.nfo is looked at once per run and listed on the show's first episode, not on every one.
+            var showOf = items.OfType<Episode>().Where(e => !string.IsNullOrEmpty(e.Series?.Path))
+                .GroupBy(e => e.Series.Path, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.OrderBy(e => e.Path, StringComparer.OrdinalIgnoreCase).First().Path, g => g.Key, StringComparer.OrdinalIgnoreCase);
+            foreach (var first in showOf)
+            {
+                if (ct.IsCancellationRequested) break;
+                if (!state.Results.TryGetValue(first.Key, out var had)) continue;
+                had.Issues.RemoveAll(i => i.Kind == Kinds.ShowNfoBroken);
+                var show = Nfo.JudgeShow(first.Value);
+                if (show != null) had.Issues.Add(show);
+            }
+
+            // The same episode twice: worked out from Emby's own list at every run, so it follows renames and removals.
+            var doubles = Episodes.Duplicates(items.OfType<Episode>().Where(e => e.IndexNumber.HasValue && e.Series != null).Select(e => new EpisodeFile
+            {
+                Path = e.Path, Show = e.Series.Id.ToString("N"), Season = e.ParentIndexNumber ?? -1, Episode = e.IndexNumber.Value,
+                Width = e.Width, Height = e.Height, Seconds = e.RunTimeTicks.HasValue ? TimeSpan.FromTicks(e.RunTimeTicks.Value).TotalSeconds : 0
+            }));
+            foreach (var known in state.Results)
+            {
+                known.Value.Issues.RemoveAll(i => i.Kind == Kinds.DuplicateEpisode);
+                if (doubles.TryGetValue(known.Key, out var twice)) known.Value.Issues.Add(twice);
+            }
+
             var due = items.Where(i => IsDue(state, i.Path, cfg)).ToList();
             log.Info($"MediaHealth: {items.Count} files in the library, {due.Count} to check now");
 
@@ -111,6 +139,9 @@ namespace Emby.MediaHealth.ScheduledTasks
             };
             var options = new CheckOptions { ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb };
             var summary = new RunSummary { LogFile = log.FileName };
+            // For the one notification at the end of the run: what is new, and fixes that didn't work.
+            var newlyFound = new List<(string Path, string What)>();
+            var notFixed = new List<(string Path, string Reason)>();
             var lastSave = DateTime.UtcNow;
 
             for (var n = 0; n < due.Count; n++)
@@ -166,6 +197,21 @@ namespace Emby.MediaHealth.ScheduledTasks
                 var (matchedName, matchedYear) = Matched(item);
                 var year = Metadata.Judge(item.Path, matchedName, matchedYear);
                 if (year != null) r.Issues.Add(year);
+                // A wrong year already says "wrong match": the title is only looked at when the year fits.
+                var title = year != null ? null : Metadata.JudgeTitle(item.Path, matchedYear, MatchedNames(item));
+                if (title != null) r.Issues.Add(title);
+                if (item is Episode episode)
+                {
+                    r.Issues.AddRange(Episodes.Judge(item.Path, episode.ParentIndexNumber, episode.IndexNumber, episode.IndexNumberEnd));
+                    if (doubles.TryGetValue(item.Path, out var twice)) r.Issues.Add(twice);
+                    if (showOf.TryGetValue(item.Path, out var showFolder))
+                    {
+                        var show = Nfo.JudgeShow(showFolder);
+                        if (show != null) r.Issues.Add(show);
+                    }
+                }
+                state.Results.TryGetValue(item.Path, out var before);
+                var fresh = RunNotice.NewFindings(r, before, kind => state.IsIgnored(item.Path, kind));
                 state.Results[item.Path] = r;
                 summary.Checked++;
                 if (r.Issues.Count > 0)
@@ -179,8 +225,11 @@ namespace Emby.MediaHealth.ScheduledTasks
                 {
                     var why = await fixer.Fix(item.Path, state, s => Save(plugin, s), plugin.Backups, cfg.BackupFolder, TimeSpan.FromMinutes(3), ct, fixNow).ConfigureAwait(false);
                     if (why == null) summary.Fixed++;
-                    else { summary.FixFailed++; log.Warn($"Not fixed {item.Path}: {why}"); }
+                    else { summary.FixFailed++; notFixed.Add((item.Path, why)); log.Warn($"Not fixed {item.Path}: {why}"); }
+                    // What the fix put right is no longer a problem to tell anyone about.
+                    if (state.Results.TryGetValue(item.Path, out var after)) fresh = fresh.Where(f => after.Issues.Any(i => i.Kind == f.Kind)).ToList();
                 }
+                if (fresh.Count > 0) newlyFound.Add((item.Path, RunNotice.What(fresh)));
 
                 progress.Report(100.0 * (n + 1) / due.Count);
                 if (DateTime.UtcNow - lastSave > TimeSpan.FromMinutes(2))
@@ -199,6 +248,11 @@ namespace Emby.MediaHealth.ScheduledTasks
                          + (summary.Left > 0 ? $", {summary.Left} still to check" : "")
                          + (summary.StopReason != null ? $" ({summary.StopReason})" : "") + ".";
             log.Summary(LastResult);
+            if (cfg.NotifyOnFindings)
+            {
+                var (title, text) = RunNotice.Build(newlyFound, notFixed, log.FileName);
+                RunNotice.Send(_notifications, log, title, text);
+            }
         }
 
         private static bool Save(Plugin plugin, HealthState state)
@@ -262,6 +316,13 @@ namespace Emby.MediaHealth.ScheduledTasks
                 .Select(g => g.First())
                 .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
                 .ToList();
+        }
+
+        private static string[] MatchedNames(BaseItem item)
+        {
+            BaseItem named = item is Episode ep ? (BaseItem)ep.Series : item;
+            if (named == null) return new[] { (item as Episode)?.SeriesName };
+            return new[] { named.Name, named.OriginalTitle, named.SortName };
         }
 
         private static bool Is3DInEmby(BaseItem item) => item is Video v && v.Video3DFormat.HasValue;
