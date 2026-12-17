@@ -23,6 +23,7 @@ An Emby plugin that checks movie and TV files for problems and fixes the ones it
 | Episode number in the file name differs from Emby's | `S02E05`, `S02E05-E06` or `2x05` in the file name against Emby's season and episode | No: Identify, or rename the file |
 | Episode Emby couldn't number | Emby has no episode number for the file | No: rename like `Show S01E02.mkv` |
 | Episode is in another season's folder | `Season 02` against Emby's season; specials are left alone | No: move the file |
+| The same episode twice | two files Emby has as the same episode of a show. Copies that differ in a version word (Remastered, 1080p...), picture size or picture shape are two versions and are not listed | No, and nothing is ever deleted: look at both |
 | Very short / very low bitrate | under 1 minute / under 250 kbit/s | No |
 
 Checks only read the files. With **Keep a checksum of every file** (on by default) the first check reads each file in

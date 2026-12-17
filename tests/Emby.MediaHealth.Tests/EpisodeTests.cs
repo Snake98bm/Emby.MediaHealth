@@ -104,4 +104,41 @@ public class EpisodeTests
         }
         finally { Directory.Delete(Path.GetDirectoryName(dir)!, true); }
     }
+
+    private static EpisodeFile E(string file, int w = 1920, int h = 1080, double seconds = 1300, int ep = 2, string show = "show1") =>
+        new() { Path = P("Season 04", file), Show = show, Season = 4, Episode = ep, Width = w, Height = h, Seconds = seconds };
+
+    [Fact]
+    public void The_same_episode_twice_is_listed_on_both_files()
+    {
+        // Ridiculousness S04E02 in the Dec 2026 scan: the episode, and an extra 60-second copy.
+        var found = Episodes.Duplicates(new[] { E("Show S04E02.mkv"), E("Show S04E02 copy.mkv", seconds: 60), E("Show S04E03.mkv", ep: 3) });
+        Assert.Equal(2, found.Count);
+        var issue = found[P("Season 04", "Show S04E02.mkv")];
+        Assert.Equal(Kinds.DuplicateEpisode, issue.Kind);
+        Assert.Equal("S04E02 (1920x1080, 21 min 40 s) is also in \"Show S04E02 copy.mkv\" (1920x1080, 1 min)", issue.Detail);
+        Assert.False(Kinds.CanFix(issue.Kind));
+    }
+
+    [Fact]
+    public void Two_versions_kept_on_purpose_are_not_doubles()
+    {
+        // Babylon 5: a 1080p copy and a Remastered copy in another picture shape. Both stay, neither is listed.
+        Assert.Empty(Episodes.Duplicates(new[] { E("Babylon 5 S04E02 1080p.mkv", 1920, 1080), E("Babylon 5 S04E02 Remastered.mkv", 1440, 1080) }));
+        // Told apart by the version word alone, or by the picture alone.
+        Assert.Empty(Episodes.Duplicates(new[] { E("Show S04E02.mkv"), E("Show S04E02 Extended.mkv") }));
+        Assert.Empty(Episodes.Duplicates(new[] { E("Show S04E02 a.mkv", 1920, 1080), E("Show S04E02 b.mkv", 1280, 720) }));
+        Assert.Empty(Episodes.Duplicates(new[] { E("Show S04E02 a.mkv", 1440, 1080), E("Show S04E02 b.mkv", 1920, 1080) }));
+        // Another show with the same numbers is another episode.
+        Assert.Empty(Episodes.Duplicates(new[] { E("Show S04E02.mkv"), E("Other S04E02.mkv", show: "show2") }));
+    }
+
+    [Fact]
+    public void Of_three_copies_only_the_true_doubles_are_listed()
+    {
+        var found = Episodes.Duplicates(new[] { E("Show S04E02.mkv"), E("Show S04E02.mp4"), E("Show S04E02 Remastered.mkv", 1440, 1080) });
+        Assert.Equal(2, found.Count);
+        Assert.DoesNotContain(P("Season 04", "Show S04E02 Remastered.mkv"), found.Keys);
+        Assert.Equal("1080p remastered", Episodes.Labels("Show.S04E02.REMASTER.1080p.mkv"));
+    }
 }

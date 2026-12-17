@@ -110,6 +110,18 @@ namespace Emby.MediaHealth.ScheduledTasks
                 if (show != null) had.Issues.Add(show);
             }
 
+            // The same episode twice: worked out from Emby's own list at every run, so it follows renames and removals.
+            var doubles = Episodes.Duplicates(items.OfType<Episode>().Where(e => e.IndexNumber.HasValue && e.Series != null).Select(e => new EpisodeFile
+            {
+                Path = e.Path, Show = e.Series.Id.ToString("N"), Season = e.ParentIndexNumber ?? -1, Episode = e.IndexNumber.Value,
+                Width = e.Width, Height = e.Height, Seconds = e.RunTimeTicks.HasValue ? TimeSpan.FromTicks(e.RunTimeTicks.Value).TotalSeconds : 0
+            }));
+            foreach (var known in state.Results)
+            {
+                known.Value.Issues.RemoveAll(i => i.Kind == Kinds.DuplicateEpisode);
+                if (doubles.TryGetValue(known.Key, out var twice)) known.Value.Issues.Add(twice);
+            }
+
             var due = items.Where(i => IsDue(state, i.Path, cfg)).ToList();
             log.Info($"MediaHealth: {items.Count} files in the library, {due.Count} to check now");
 
@@ -191,6 +203,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                 if (item is Episode episode)
                 {
                     r.Issues.AddRange(Episodes.Judge(item.Path, episode.ParentIndexNumber, episode.IndexNumber, episode.IndexNumberEnd));
+                    if (doubles.TryGetValue(item.Path, out var twice)) r.Issues.Add(twice);
                     if (showOf.TryGetValue(item.Path, out var showFolder))
                     {
                         var show = Nfo.JudgeShow(showFolder);

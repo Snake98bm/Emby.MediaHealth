@@ -50,6 +50,7 @@ namespace Emby.MediaHealth.Core
         public const string EpisodeMismatch = "episode_mismatch";
         public const string EpisodeUnnumbered = "episode_unnumbered";
         public const string SeasonFolderMismatch = "season_folder_mismatch";
+        public const string DuplicateEpisode = "duplicate_episode";
         public const string VeryShort = "very_short";
         public const string LowBitrate = "low_bitrate";
 
@@ -86,6 +87,8 @@ namespace Emby.MediaHealth.Core
                 "Emby doesn't know which episode this is, so it has no title or picture and sorts wrong. Rename the file like \"Show S01E02.mkv\" and rescan, or set the numbers in Edit metadata."),
             (SeasonFolderMismatch, "Episode is in another season's folder",
                 "Move the file to the season folder Emby has it in, or correct the season in Edit metadata."),
+            (DuplicateEpisode, "The same episode twice",
+                "Two files Emby has as the same episode, with the same picture size and no version word (Remastered, 1080p...) to tell them apart. Look at both and keep what you want; a short one is usually a leftover sample. Nothing is deleted for you. If both should stay, mark it as fine."),
             (VeryShort, "Very short", "Likely a sample or a partial file. Replace it."),
             (LowBitrate, "Very low bitrate", "Poor quality or partial. Consider replacing it."),
             (TestTimeout, "A play test ran out of time (not a sign of damage)", "Nothing needed: the file or the disk was slow. It is tested again at the next check."),

@@ -15,6 +15,19 @@ namespace Emby.MediaHealth.Core
         public int Last;
     }
 
+    /// <summary>One episode file as Emby has it, for the search for doubles.</summary>
+    public sealed class EpisodeFile
+    {
+        public string Path;
+        /// <summary>What tells one show from another (Emby's id for the show).</summary>
+        public string Show;
+        public int Season;
+        public int Episode;
+        public int Width;
+        public int Height;
+        public double Seconds;
+    }
+
     /// <summary>
     /// Episode-level checks: where an episode's file and its folder say it belongs, against where Emby put it. Emby
     /// reads the same names, so a difference means a wrong match, a hand edit, or a file in the wrong place.
@@ -94,6 +107,63 @@ namespace Emby.MediaHealth.Core
             if (!said && folder.HasValue && season.HasValue && folder.Value != 0 && season.Value != 0 && folder.Value != season.Value)
                 yield return new Issue(Kinds.SeasonFolderMismatch,
                     $"the file is in \"{Path.GetFileName(Path.GetDirectoryName(path))}\", but Emby has it in season {season.Value}");
+        }
+
+        // Words in a file name that mark a version kept on purpose next to another.
+        private static readonly Regex Label = new Regex(
+            @"(?<![a-z0-9])(remaster(?:ed)?|restored|extended|uncut|unrated|theatrical|director'?s|special[ ._-]edition|widescreen|fullscreen|open[ ._-]matte|imax|coloriz(?:ed)?|b&w|3d|hsbs|htab|4k|uhd|2160p|1440p|1080p|1080i|720p|576p|480p|sd|dvd|bluray|blu-ray)(?![a-z0-9])",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        /// <summary>The version words of a file name, in a fixed order: "1080p remastered".</summary>
+        public static string Labels(string path) =>
+            string.Join(" ", Label.Matches(System.IO.Path.GetFileNameWithoutExtension(path ?? "")).Cast<Match>()
+                .Select(m => m.Value.ToLowerInvariant().Replace("'", "").Replace(".", " ").Replace("_", " ").Replace("-", " "))
+                .Select(v => v == "remaster" ? "remastered" : v == "blu ray" ? "bluray" : v)
+                .Distinct().OrderBy(v => v, StringComparer.Ordinal));
+
+        /// <summary>
+        /// Two copies kept on purpose: they differ in a version word, in picture size, or in picture shape (Babylon
+        /// 5's 1080p and Remastered pairs, which differ in shape too). An unknown size tells nothing.
+        /// </summary>
+        public static bool DifferentVersions(EpisodeFile a, EpisodeFile b)
+        {
+            if (Labels(a.Path) != Labels(b.Path)) return true;
+            if (a.Width <= 0 || a.Height <= 0 || b.Width <= 0 || b.Height <= 0) return false;
+            bool Off(double x, double y) => Math.Abs(x / y - 1) > 0.05;
+            return Off(a.Width, b.Width) || Off(a.Height, b.Height) || Off((double)a.Width / a.Height, (double)b.Width / b.Height);
+        }
+
+        /// <summary>
+        /// Files that are the same episode of the same show as another file, and not a different version of it. Each
+        /// gets a finding that names the others. Nothing is ever deleted: it is a list to look at.
+        /// </summary>
+        public static Dictionary<string, Issue> Duplicates(IEnumerable<EpisodeFile> episodes)
+        {
+            var found = new Dictionary<string, Issue>(StringComparer.OrdinalIgnoreCase);
+            foreach (var group in (episodes ?? Enumerable.Empty<EpisodeFile>())
+                         .Where(e => !string.IsNullOrEmpty(e.Show) && !string.IsNullOrEmpty(e.Path))
+                         .GroupBy(e => e.Show + "|" + e.Season + "|" + e.Episode, StringComparer.OrdinalIgnoreCase))
+            {
+                var files = group.GroupBy(e => e.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
+                if (files.Count < 2) continue;
+                foreach (var file in files)
+                {
+                    var same = files.Where(o => !ReferenceEquals(o, file) && !DifferentVersions(file, o))
+                        .OrderBy(o => o.Path, StringComparer.OrdinalIgnoreCase).ToList();
+                    if (same.Count == 0) continue;
+                    found[file.Path] = new Issue(Kinds.DuplicateEpisode,
+                        $"{Tag(file.Season, file.Episode, file.Episode)}{Size(file)} is also in " + string.Join(", ", same.Select(o => "\"" + System.IO.Path.GetFileName(o.Path) + "\"" + Size(o))));
+                }
+            }
+            return found;
+        }
+
+        private static string Size(EpisodeFile e)
+        {
+            var parts = new List<string>();
+            if (e.Width > 0 && e.Height > 0) parts.Add(e.Width + "x" + e.Height);
+            if (e.Seconds > 0) parts.Add(AudioTail.Span(e.Seconds));
+            return parts.Count == 0 ? "" : " (" + string.Join(", ", parts) + ")";
         }
     }
 }
