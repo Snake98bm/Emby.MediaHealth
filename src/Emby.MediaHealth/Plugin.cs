@@ -60,7 +60,8 @@ namespace Emby.MediaHealth
                 DisplayName = "MediaHealth",
                 EmbeddedResourcePath = "Emby.MediaHealth.Configuration.page.html",
                 IsMainConfigPage = true,
-                EnableInMainMenu = true,
+                // Read when Emby builds its menu: a change shows after the page is loaded again.
+                EnableInMainMenu = Configuration.ShowInSidebar,
                 MenuSection = "server",
                 MenuIcon = "healing"
             },
