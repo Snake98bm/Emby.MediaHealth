@@ -71,7 +71,8 @@ namespace Emby.MediaHealth.Core
             (AudioTailSilent, "Silent sound runs on after the picture ends",
                 "Trim the silent end off (stream copy, no re-encode). The file then ends where the picture ends."),
             (SarMismatch, "Pixel shape disagrees (can squish on Roku)", "Remux and set the pixel shape (h264_metadata or hevc_metadata bsf), no re-encode."),
-            (SarOdd, "Pixel shape almost but not exactly square", "Remux with the pixel shape set to 1:1, no re-encode."),
+            (SarOdd, "Pixels a hair off square (the picture itself is a normal shape)",
+                "This is about the shape of each pixel, not of the picture: the film is as wide as it should be. The file says its pixels are a tiny bit off square (19999:20000 and the like), which is never meant and can make some players, a Roku for one, stretch the picture. The fix sets the pixel shape to exactly 1:1 by remux, no re-encode."),
             (DarOdd, "Unusual picture shape", "Check it plays the right shape. Fix the pixel shape by remux if not."),
             (Looks3D, "A 3D copy that Emby doesn't know is 3D",
                 "In Emby use Edit metadata and set the 3D format, or add .3D.HTAB (top and bottom) or .3D.HSBS (side by side) to the file name. This note goes away once Emby knows. If it is not 3D, mark it as fine."),
@@ -95,11 +96,12 @@ namespace Emby.MediaHealth.Core
         };
 
         /// <summary>The kinds the plugin can fix itself, with a backup.</summary>
-        public static bool CanFix(string kind) => kind == SarMismatch || kind == SarOdd || kind == AudioTailSilent;
+        public static bool CanFix(string kind) => kind == SarMismatch || kind == SarOdd || kind == AudioTailSilent || kind == NfoBroken || kind == ShowNfoBroken;
 
         /// <summary>What the Fix button under a group of this kind does.</summary>
         public static string FixNote(string kind) =>
             kind == AudioTailSilent ? "Cuts the file where the picture ends (stream copy, no re-encode), with a backup. The end is checked for silence again first."
+            : kind == NfoBroken || kind == ShowNfoBroken ? "Backs up the unreadable .nfo and takes it away, then has Emby write a new one from what it knows. Emby only writes one when the library has Nfo ticked under Metadata savers. The video itself is not touched."
             : CanFix(kind) ? "Rewrites the pixel shape with a stream copy (no re-encode), with a backup."
             : null;
 
@@ -328,6 +330,12 @@ namespace Emby.MediaHealth.Core
         /// <summary>A value a hair off square (19999:20000, 481:480): never meant, always safe to set to 1:1.</summary>
         public static bool NearlySquare(Ratio r) => !r.IsOne && Math.Abs(r.Value - 1) < 0.01;
 
+        /// <summary>"1920x800, a 2.40:1 picture": said with a pixel-shape finding, so it isn't read as a square film.</summary>
+        internal static string Shape(int width, int height, Ratio c) =>
+            width > 0 && height > 0
+                ? string.Format(CultureInfo.InvariantCulture, "{0}x{1}, a {2:0.00}:1 picture", width, height, width * c.Value / height)
+                : "not changed by it";
+
         /// <summary>One finding per file: the two values disagree, or they agree on a value a hair off square.</summary>
         public static IEnumerable<Issue> Judge(Ratio? container, Ratio? bitstream, int width, int height)
         {
@@ -336,12 +344,19 @@ namespace Emby.MediaHealth.Core
             var fix = target == null ? "" : sure ? $"; the fix sets both to {target}" : $"; more than 1% apart, so check which is right by eye (the Fix button sets both to {target})";
             // Two not-square values within 1% of each other are the same shape spelled twice: not a finding (the
             // Dec 2026 scan listed 19 DVD extras at 41:45 against 4320:4739, 0.05% apart).
-            if (bitstream.HasValue && !bitstream.Value.Equals(c) && target != null)
+            // Both a hair off square (32204:32173 against 1039:1038): they don't really disagree, they are the same
+            // tiny slip written twice. That is the "hair off square" finding, not "disagrees".
+            bool Hair(Ratio r) => Math.Abs(r.Value - 1) < 0.01;
+            if (bitstream.HasValue && !bitstream.Value.Equals(c) && target != null && Hair(c) && Hair(bitstream.Value))
+                yield return new Issue(Kinds.SarOdd, c.IsOne
+                    ? $"the video tags each pixel {bitstream.Value}, a hair off square (1:1), while the file says 1:1; the picture is {Shape(width, height, c)}{fix}"
+                    : $"each pixel is tagged {c} by the file and {bitstream.Value} by the video, both a hair off square (1:1); the picture is {Shape(width, height, c)}{fix}");
+            else if (bitstream.HasValue && !bitstream.Value.Equals(c) && target != null)
                 yield return new Issue(Kinds.SarMismatch, string.Format(CultureInfo.InvariantCulture,
                     "file says pixel shape {0}, the video itself says {1} ({2:0.00}% apart){3}", c, bitstream.Value,
                     Math.Abs(c.Value / bitstream.Value.Value - 1) * 100, fix));
             else if (NearlySquare(c))
-                yield return new Issue(Kinds.SarOdd, $"pixel shape {c} is almost but not exactly 1:1{fix}");
+                yield return new Issue(Kinds.SarOdd, $"each pixel is tagged {c}, a hair off square (1:1); the picture is {Shape(width, height, c)}{fix}");
             if (width > 0 && height > 0)
             {
                 var dar = width * c.Value / height;

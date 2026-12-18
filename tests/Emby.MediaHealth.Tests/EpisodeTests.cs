@@ -141,4 +141,75 @@ public class EpisodeTests
         Assert.DoesNotContain(P("Season 04", "Show S04E02 Remastered.mkv"), found.Keys);
         Assert.Equal("1080p remastered", Episodes.Labels("Show.S04E02.REMASTER.1080p.mkv"));
     }
+
+    private sealed class Quiet : MediaBrowser.Model.Logging.ILogger
+    {
+        public void Info(string message, params object[] paramList) { }
+        public void Error(string message, params object[] paramList) { }
+        public void Warn(string message, params object[] paramList) { }
+        public void Debug(string message, params object[] paramList) { }
+        public void Fatal(string message, params object[] paramList) { }
+        public void FatalException(string message, Exception exception, params object[] paramList) { }
+        public void ErrorException(string message, Exception exception, params object[] paramList) { }
+        public void LogMultiline(string message, MediaBrowser.Model.Logging.LogSeverity severity, System.Text.StringBuilder additionalContent) { }
+        public void Log(MediaBrowser.Model.Logging.LogSeverity severity, string message, params object[] paramList) { }
+        public void Info(ReadOnlyMemory<char> message) { }
+        public void Error(ReadOnlyMemory<char> message) { }
+        public void Warn(ReadOnlyMemory<char> message) { }
+        public void Debug(ReadOnlyMemory<char> message) { }
+        public void Log(MediaBrowser.Model.Logging.LogSeverity severity, ReadOnlyMemory<char> message) { }
+    }
+
+    [Fact]
+    public void A_broken_nfo_is_backed_up_and_removed_and_restore_brings_it_back()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "mh-nfofix-" + Guid.NewGuid().ToString("N"));
+        var season = Path.Combine(root, "Bluey (2018)", "Season 01");
+        Directory.CreateDirectory(season);
+        try
+        {
+            var video = Path.Combine(season, "Bluey S01E01.mkv");
+            File.WriteAllText(video, "video");
+            var own = Path.Combine(season, "Bluey S01E01.nfo");
+            var show = Path.Combine(root, "Bluey (2018)", "tvshow.nfo");
+            File.WriteAllText(own, "<episodedetails><title>Cut sho");
+            File.WriteAllText(show, "");
+            // A good .nfo of another episode is not touched.
+            var good = Path.Combine(season, "Bluey S01E02.nfo");
+            File.WriteAllText(good, "<episodedetails><title>Fine</title></episodedetails>");
+
+            var state = new HealthState();
+            var r = new FileResult();
+            r.Issues.Add(new Issue(Kinds.NfoBroken, "x"));
+            r.Issues.Add(new Issue(Kinds.ShowNfoBroken, "x"));
+            r.Issues.Add(new Issue(Kinds.SarOdd, "x"));
+            state.Results[video] = r;
+
+            Assert.Equal(FixWhat.Nfo, FixRunner.For(Kinds.NfoBroken));
+            Assert.Equal(FixWhat.Nfo, FixRunner.For(Kinds.ShowNfoBroken));
+            Assert.False(FixWhat.All.HasFlag(FixWhat.Nfo));   // never in the scheduled run
+
+            var (removed, problem) = NfoFixer.Fix(video, state, BackupMode.NextToOriginal, null, new Quiet());
+            Assert.Null(problem);
+            Assert.Equal(2, removed.Count);
+            Assert.False(File.Exists(own));
+            Assert.False(File.Exists(show));
+            Assert.True(File.Exists(own + ".mediahealth.bak"));
+            Assert.True(File.Exists(show + ".mediahealth.bak"));
+            Assert.True(File.Exists(good));
+            Assert.Equal("video", File.ReadAllText(video));
+            Assert.Equal(Kinds.SarOdd, Assert.Single(state.Results[video].Issues).Kind);
+            Assert.Equal(2, state.Backups.Count);
+            Assert.Contains("Unreadable metadata file removed", state.Backups[0].Changes[0]);
+
+            // Nothing left to do the second time.
+            Assert.Empty(NfoFixer.Fix(video, state, BackupMode.NextToOriginal, null, new Quiet()).Removed);
+
+            // Restore puts the old file back, even over a new one Emby wrote.
+            File.WriteAllText(own, "<episodedetails><title>New</title></episodedetails>");
+            Assert.Null(FixRunner.Restore(state, own + ".mediahealth.bak", new Quiet()));
+            Assert.Equal("<episodedetails><title>Cut sho", File.ReadAllText(own));
+        }
+        finally { Directory.Delete(root, true); }
+    }
 }

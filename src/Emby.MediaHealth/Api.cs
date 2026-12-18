@@ -231,6 +231,7 @@ namespace Emby.MediaHealth
         internal static bool Fixable(string kind, string path, string video)
         {
             if (kind == Kinds.AudioTailSilent) return TailTrimmer.CannotFix(path) == null;
+            if (kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken) return true;
             var codec = (video ?? "").Split(' ')[0];
             return SarFixer.CannotFix(path, codec) == null;
         }

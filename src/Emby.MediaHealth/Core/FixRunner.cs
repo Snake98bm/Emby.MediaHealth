@@ -15,6 +15,8 @@ namespace Emby.MediaHealth.Core
         None = 0,
         PixelShape = 1,
         SilentTail = 2,
+        /// <summary>An unreadable .nfo: from the Fix button only, so not part of <see cref="All"/>.</summary>
+        Nfo = 4,
         All = PixelShape | SilentTail
     }
 
@@ -50,6 +52,7 @@ namespace Emby.MediaHealth.Core
         public static FixWhat For(string kind) =>
             kind == Kinds.SarMismatch || kind == Kinds.SarOdd ? FixWhat.PixelShape
             : kind == Kinds.AudioTailSilent ? FixWhat.SilentTail
+            : kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken ? FixWhat.Nfo
             : FixWhat.None;
 
         public static FixWhat For(IEnumerable<Issue> issues) => issues.Aggregate(FixWhat.None, (w, i) => w | For(i.Kind));

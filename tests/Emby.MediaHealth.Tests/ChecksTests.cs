@@ -24,7 +24,7 @@ public class ChecksTests
     public void The_Kranks_case_is_one_finding_and_goes_to_square()
     {
         var issue = Assert.Single(Aspect.Judge(new Ratio(1, 1), new Ratio(19999, 20000), 1920, 1080));
-        Assert.Equal(Kinds.SarMismatch, issue.Kind);
+        Assert.Equal(Kinds.SarOdd, issue.Kind);
         Assert.Contains("the fix sets both to 1:1", issue.Detail);
         Assert.Equal(new Ratio(1, 1), SarFixer.Target(new Ratio(1, 1), new Ratio(19999, 20000)));
     }
@@ -404,6 +404,31 @@ public class ChecksTests
             Assert.Equal("movie.nfo: it is empty", Nfo.Judge(video)!.Detail);
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void A_pixel_shape_finding_says_the_picture_itself_is_a_normal_shape()
+    {
+        // Brad, Dec 2026: "Colony ... saying almost square, but it's a normal movie not square at all".
+        var issue = Assert.Single(Aspect.Judge(new Ratio(19999, 20000), null, 1920, 800));
+        Assert.Equal(Kinds.SarOdd, issue.Kind);
+        Assert.Contains("each pixel is tagged 19999:20000, a hair off square (1:1); the picture is 1920x800, a 2.40:1 picture", issue.Detail);
+        Assert.Contains("the picture itself is a normal shape", Kinds.Title(Kinds.SarOdd));
+    }
+
+    [Theory]
+    // Brad's screenshot, Dec 18 2026: three files listed as "disagrees" with "0.00% apart".
+    [InlineData("32204:32173", "1039:1038")]
+    [InlineData("816:817", "799:800")]
+    [InlineData("127893:128000", "3586:3589")]
+    public void Two_values_both_a_hair_off_square_are_not_called_a_disagreement(string file, string video)
+    {
+        var issue = Assert.Single(Aspect.Judge(Ratio.Parse(file), Ratio.Parse(video), 1920, 1080));
+        Assert.Equal(Kinds.SarOdd, issue.Kind);
+        Assert.Contains("both a hair off square (1:1)", issue.Detail);
+        Assert.Contains("the fix sets both to 1:1", issue.Detail);
+        // A real disagreement still is one.
+        Assert.Equal(Kinds.SarMismatch, Assert.Single(Aspect.Judge(new Ratio(32, 27), new Ratio(1, 1), 720, 480)).Kind);
     }
 
     [Fact]

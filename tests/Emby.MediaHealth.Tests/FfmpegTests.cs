@@ -71,7 +71,7 @@ public sealed class FfmpegTests : IDisposable
         NeedFfmpeg();
         var path = await Make("kranks", 90, "h264_metadata=sample_aspect_ratio=19999/20000");
         var r = await _checker.Check(path, new CheckOptions(), null, CancellationToken.None);
-        Assert.Contains(r.Issues, i => i.Kind == Kinds.SarMismatch);
+        Assert.Contains(r.Issues, i => i.Kind == Kinds.SarOdd);
         var before = File.ReadAllBytes(path);
 
         var state = new HealthState();
