@@ -29,6 +29,8 @@ define(['loading'], function (loading) {
     return function (view) {
         var timer = null;
         var updateTimer = null;
+        var openState = {};
+        var ticks = {};
         function el(id) { return view.querySelector('#' + id); }
 
         function draw(r) {
@@ -53,14 +55,24 @@ define(['loading'], function (loading) {
 
         function drawGroups(groups) {
             var box = el('mhGroups');
+            // The page draws itself again every 10 seconds while a check runs: the groups that were opened or closed
+            // by hand stay that way, and so do the ticked boxes.
+            Array.prototype.forEach.call(box.querySelectorAll('details[data-kind]'), function (d) {
+                openState[d.getAttribute('data-kind')] = d.open;
+                var ticked = ticks[d.getAttribute('data-kind')] = {};
+                Array.prototype.forEach.call(d.querySelectorAll('input[data-path]:checked'), function (c) { ticked[c.getAttribute('data-path')] = true; });
+            });
+            var scroll = window.pageYOffset;
             box.innerHTML = '';
             if (!groups.length) { box.appendChild(h('p', { text: 'No problems found.' })); return; }
             groups.forEach(function (g) {
+                var ticked = ticks[g.Kind] || {};
                 var fixable = g.Items.some(function (f) { return f.CanFix; });
                 var rows = g.Items.map(function (f) {
                     var tick = f.CanFix ? h('input', { type: 'checkbox', 'data-path': f.Path }) : null;
+                    if (tick && ticked[f.Path]) tick.checked = true;
                     var ignore = h('button', { type: 'button', class: 'mh-btn mh-small', text: f.Ignored ? 'Put back' : 'Mark as fine', onclick: function () {
-                        post('MediaHealth/Ignore', { Path: f.Path, Kind: g.Kind, Undo: f.Ignored }).then(draw);
+                        post('MediaHealth/Ignore', { Path: f.Path, Kind: g.Kind, Undo: f.Ignored, IncludeIgnored: el('mhShowIgnored').checked }).then(draw);
                     } });
                     return h('tr', { class: f.Ignored ? 'mh-ignored' : '' }, [
                         h('td', {}, [tick]),
@@ -74,16 +86,21 @@ define(['loading'], function (loading) {
                     h('button', { type: 'button', class: 'mh-btn mh-primary', text: 'Fix ticked files', onclick: function () {
                         var paths = Array.prototype.map.call(table.querySelectorAll('input[data-path]:checked'), function (c) { return c.getAttribute('data-path'); });
                         if (!paths.length) return;
-                        post('MediaHealth/Fix', { Paths: paths.join('\n'), Kind: g.Kind }).then(draw);
+                        post('MediaHealth/Fix', { Paths: paths.join('\n'), Kind: g.Kind }).then(function (r) {
+                            Array.prototype.forEach.call(table.querySelectorAll('input[data-path]:checked'), function (c) { c.checked = false; });
+                            draw(r);
+                        });
                     } }),
                     h('span', { class: 'mh-help', text: g.FixNote || '' })
                 ]) : null;
-                box.appendChild(h('details', { class: 'mh-group', open: groups.length <= 3 }, [
+                var open = openState.hasOwnProperty(g.Kind) ? openState[g.Kind] : groups.length <= 3;
+                box.appendChild(h('details', { class: 'mh-group', 'data-kind': g.Kind, open: open }, [
                     h('summary', { text: g.Title + ' (' + g.Items.length + ')' }),
                     h('div', { class: 'mh-fix', text: 'Suggested fix: ' + g.Fix }),
                     buttons, table
                 ]));
             });
+            if (window.pageYOffset !== scroll) window.scrollTo(0, scroll);
         }
 
         function drawBackups(backups) {

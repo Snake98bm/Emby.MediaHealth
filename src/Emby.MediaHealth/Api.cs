@@ -81,6 +81,9 @@ namespace Emby.MediaHealth
         public string Path { get; set; }
         public string Kind { get; set; }
         public bool Undo { get; set; }
+
+        /// <summary>As on the page's "show what I marked as fine" box, so the answer lists the same rows.</summary>
+        public bool IncludeIgnored { get; set; }
     }
 
     public class FindingDto
@@ -183,13 +186,11 @@ namespace Emby.MediaHealth
 
         public object Post(SetIgnored request)
         {
-            if (TaskGate.IsBusy) return Build(false, "Nothing changed: " + TaskGate.BusyMessage + ".");
-            var state = Plugin.State.Load();
             var key = HealthState.IgnoreKey(request.Path ?? "", request.Kind ?? "");
-            state.Ignored.RemoveAll(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
-            if (!request.Undo) state.Ignored.Add(key);
-            Plugin.State.Save(state);
-            return Build(false, request.Undo ? "Back on the list." : "Marked as fine.");
+            Plugin.QueueIgnore(key, request.Undo);
+            // A running check or fix holds the list in memory and saves it itself: the click goes in with its next save.
+            if (!TaskGate.IsBusy) Plugin.SaveState(Plugin.State.Load());
+            return Build(request.IncludeIgnored, request.Undo ? "Back on the list." : "Marked as fine.");
         }
 
         public object Get(GetUpdate request) => UpdateStatus(null);
@@ -231,7 +232,7 @@ namespace Emby.MediaHealth
         internal static bool Fixable(string kind, string path, string video)
         {
             if (kind == Kinds.AudioTailSilent) return TailTrimmer.CannotFix(path) == null;
-            if (kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken) return true;
+            if (kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken || kind == Kinds.YearMismatch || kind == Kinds.TitleMismatch) return true;
             var codec = (video ?? "").Split(' ')[0];
             return SarFixer.CannotFix(path, codec) == null;
         }
@@ -242,6 +243,8 @@ namespace Emby.MediaHealth
         private ResultsDto Build(bool includeIgnored, string message)
         {
             var state = Plugin.State.Load();
+            // Clicks that wait for the running task's next save are shown already.
+            Plugin.ApplyIgnores(state, false);
             var running = IsRunning<CheckMediaTask>();
             var worker = _tasks.ScheduledTasks.FirstOrDefault(w => w.ScheduledTask is CheckMediaTask);
             var status = running

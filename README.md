@@ -16,8 +16,8 @@ An Emby plugin that checks movie and TV files for problems and fixes the ones it
 | Pixel shape a hair off square (19999:20000, 481:480) | same | **Yes**, set to 1:1 |
 | Unusual picture shape | display aspect under 1.2 or over 2.8 | No: check by eye |
 | A 3D copy that Emby doesn't know is 3D | in 3 or more of 5 frames the top half of the picture matches the bottom half (or the left the right); gone once Emby's 3D format is set | No: set the 3D format in Emby |
-| Matched to a title from another year | the nearest folder named like `Title (1986)` against Emby's year (the show's year for episodes) | No: use Identify in Emby |
-| Matched to a different title than the folder's | the folder's title against Emby's title, original title and sort title, when the year fits; accents, punctuation, "the", and "III" against "3" don't count | No: use Identify in Emby |
+| Matched to a title from another year | the nearest folder named like `Title (1986)` against Emby's year (the show's year for episodes) | **Yes**, from the button, when Emby's year is the right one: the folder is renamed to Emby's year. A wrong match is fixed with Identify in Emby |
+| Matched to a different title than the folder's | the folder's title against Emby's title, original title and sort title, when the year fits; accents, punctuation, "the", and "III" against "3" don't count | **Yes**, from the button, when Emby's title is the right one: the folder is renamed to Emby's title. A wrong match is fixed with Identify in Emby |
 | Metadata file (.nfo) can't be read | the .nfo named like the video, and movie.nfo: empty, only zeros, or XML that doesn't parse. A plain-text .nfo is left alone | **Yes**, from the button: the bad .nfo is backed up and removed, and Emby is asked to write a new one (it does when the library has Nfo ticked under Metadata savers) |
 | The show's tvshow.nfo can't be read | the same test on tvshow.nfo in the show's folder, once per show (listed on its first episode) || **Yes**, same as the row above |
 | Episode number in the file name differs from Emby's | `S02E05`, `S02E05-E06` or `2x05` in the file name against Emby's season and episode | No: Identify, or rename the file |
@@ -36,7 +36,7 @@ unchanged ones after 90 days.
 
 ## Fixes and backups
 
-Two fixes, both stream copies with no re-encode:
+Two fixes rewrite the video, both stream copies with no re-encode:
 
 - **Pixel shape.** A value a hair off square goes to 1:1. Two values within 1% of each other that are not square
   (41:45 in the file, 4320:4739 in the video) are the same shape spelled twice and are not listed at all. Two values further apart are set to the file's, but
@@ -44,6 +44,12 @@ Two fixes, both stream copies with no re-encode:
 - **Silent end.** When the sound runs on 5 seconds or more after the last picture and all of it is silent on every
   audio track, the file is cut where the picture ends. The silence is measured again right before the cut. An end
   with sound in it is listed and left alone.
+
+- **Folder named with the wrong year or title** (button only). When Emby's match is right and the folder's name is not,
+  the folder is renamed to Emby's year, or to Emby's title and year, together with the files in it that carry the old
+  name (the video, its subtitles, its .nfo, backup files). Nothing is rewritten or deleted, so there is no backup:
+  renaming back undoes it, and the run log lists every old and new name. Emby is then asked to scan the library.
+  Another plugin that remembers files by path (SubTools' backup list, for one) will not know the new names.
 
 Fixes work like SubRemover's rewrites: the fixed copy is written next to the file (`.mediahealth-tmp`), checked
 (same tracks; for a pixel shape the same length and the new shape in both the container and the video header; for a

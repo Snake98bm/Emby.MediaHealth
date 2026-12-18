@@ -148,21 +148,35 @@ namespace Emby.MediaHealth.Core
         public const string OlderMark = ".older-";
 
         /// <summary>Deletes <paramref name="original"/>, backing it up first (restoring the backup brings it back).</summary>
+        /// <remarks>
+        /// A backup already at the backup's place is of an earlier file of the same name: it is set aside under
+        /// another name (<see cref="ReplaceResult.OlderBackupTo"/>), so this file gets a backup of its own. It used to
+        /// be deleted with no backup then.
+        /// </remarks>
         public static ReplaceResult Remove(string original, BackupMode mode, string backupFolder)
         {
             var backup = BackupPaths.For(original, mode, backupFolder);
-            var newBackup = backup != null && !File.Exists(backup);
+            var newBackup = backup != null;
+            string olderFrom = null, olderTo = null;
+            var copied = false;
             try
             {
-                if (mode == BackupMode.NextToOriginal && newBackup)
+                if (newBackup && File.Exists(backup))
+                {
+                    olderTo = FreeOlderName(backup);
+                    File.Move(backup, olderTo);
+                    olderFrom = backup;
+                }
+                if (mode == BackupMode.NextToOriginal)
                 {
                     File.Move(original, backup);
                 }
                 else
                 {
-                    if (mode == BackupMode.BackupFolder && newBackup)
+                    if (newBackup)
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(backup));
+                        copied = true;
                         File.Copy(original, backup);
                     }
                     File.Delete(original);
@@ -170,13 +184,20 @@ namespace Emby.MediaHealth.Core
             }
             catch (Exception ex)
             {
-                if (mode == BackupMode.BackupFolder && newBackup && File.Exists(original)) TryDelete(backup);
-                return new ReplaceResult { Message = "could not back it up and delete it, it was left as it was: " + ex.Message };
+                if (copied && File.Exists(original)) TryDelete(backup);
+                if (olderFrom != null && !File.Exists(olderFrom)) { try { File.Move(olderTo, olderFrom); olderFrom = olderTo = null; } catch { } }
+                return new ReplaceResult
+                {
+                    Message = "could not back it up and delete it, it was left as it was: " + ex.Message,
+                    OlderBackupFrom = olderFrom, OlderBackupTo = olderTo
+                };
             }
             return new ReplaceResult
             {
                 Success = true,
                 BackupPath = backup,
+                OlderBackupFrom = olderFrom,
+                OlderBackupTo = olderTo,
                 NewBackup = newBackup ? new BackupEntry { OriginalPath = original, BackupPath = backup, CreatedUtc = DateTime.UtcNow } : null
             };
         }

@@ -101,6 +101,9 @@ namespace Emby.MediaHealth.ScheduledTasks
             var showOf = items.OfType<Episode>().Where(e => !string.IsNullOrEmpty(e.Series?.Path))
                 .GroupBy(e => e.Series.Path, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.OrderBy(e => e.Path, StringComparer.OrdinalIgnoreCase).First().Path, g => g.Key, StringComparer.OrdinalIgnoreCase);
+            // An episode that is no longer its show's first one (an earlier one was added) hands the note on.
+            foreach (var known in state.Results.Where(kv => !showOf.ContainsKey(kv.Key)))
+                known.Value.Issues.RemoveAll(i => i.Kind == Kinds.ShowNfoBroken);
             foreach (var first in showOf)
             {
                 if (ct.IsCancellationRequested) break;
@@ -122,6 +125,26 @@ namespace Emby.MediaHealth.ScheduledTasks
                 if (doubles.TryGetValue(known.Key, out var twice)) known.Value.Issues.Add(twice);
             }
 
+            // For the one notification at the end of the run: what is new, and fixes that didn't work.
+            var newlyFound = new List<(string Path, string What)>();
+            var notFixed = new List<(string Path, string Reason)>();
+
+            // What Emby says about a file (its match, its season and episode) is asked again at every run, for every
+            // file on record: a match put right in Emby comes off the list at the next run, not when the file itself is
+            // next read, which can be 90 days away.
+            foreach (var item in items)
+            {
+                if (!state.Results.TryGetValue(item.Path, out var had)) continue;
+                var before = had.Issues.Where(i => EmbySide.Contains(i.Kind)).Select(i => i.Kind).ToList();
+                had.Issues.RemoveAll(i => EmbySide.Contains(i.Kind));
+                var now = FromEmby(item);
+                had.Issues.AddRange(now);
+                had.Name = DisplayName(item);
+                had.ItemId = item.Id.ToString("N");
+                var fresh = now.Where(i => !before.Contains(i.Kind) && !state.IsIgnored(item.Path, i.Kind)).ToList();
+                if (fresh.Count > 0) newlyFound.Add((item.Path, RunNotice.What(fresh)));
+            }
+
             var due = items.Where(i => IsDue(state, i.Path, cfg)).ToList();
             log.Info($"MediaHealth: {items.Count} files in the library, {due.Count} to check now");
 
@@ -139,10 +162,17 @@ namespace Emby.MediaHealth.ScheduledTasks
             };
             var options = new CheckOptions { ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb };
             var summary = new RunSummary { LogFile = log.FileName };
-            // For the one notification at the end of the run: what is new, and fixes that didn't work.
-            var newlyFound = new List<(string Path, string What)>();
-            var notFixed = new List<(string Path, string Reason)>();
             var lastSave = DateTime.UtcNow;
+
+            // ffprobe or ffmpeg can't be started at all: stop here, or every file would be listed as unreadable.
+            var tools = due.Count > 0 ? await checker.ToolsProblem(ct).ConfigureAwait(false) : null;
+            if (tools != null)
+            {
+                Save(plugin, state);
+                LastResult = $"Didn't run {DateTime.Now:d MMM HH:mm}: {tools}. Check the ffmpeg path in Emby's settings.";
+                log.Warn(LastResult);
+                return;
+            }
 
             for (var n = 0; n < due.Count; n++)
             {
@@ -190,19 +220,22 @@ namespace Emby.MediaHealth.ScheduledTasks
                     log.Warn($"Could not check {item.Path}: {ex.Message}");
                     continue;
                 }
+                if (r.Stamp == null && r.Issues.Count == 0)
+                {
+                    // The file isn't there and its drive or share looks offline: what is on record for it (its findings,
+                    // its first checksum) is kept, and it is tried again at the next run.
+                    log.Warn($"Skipped {item.Path}: it can't be reached right now (drive or share offline?)");
+                    summary.Unreachable++;
+                    progress.Report(100.0 * (n + 1) / due.Count);
+                    continue;
+                }
                 r.Name = DisplayName(item);
                 r.ItemId = item.Id.ToString("N");
                 // Emby knows it is 3D (from the file name or the metadata editor): its odd shape is as it should be.
                 if (Is3DInEmby(item)) r.Issues.RemoveAll(i => i.Kind == Kinds.Looks3D || i.Kind == Kinds.DarOdd);
-                var (matchedName, matchedYear) = Matched(item);
-                var year = Metadata.Judge(item.Path, matchedName, matchedYear);
-                if (year != null) r.Issues.Add(year);
-                // A wrong year already says "wrong match": the title is only looked at when the year fits.
-                var title = year != null ? null : Metadata.JudgeTitle(item.Path, matchedYear, MatchedNames(item));
-                if (title != null) r.Issues.Add(title);
-                if (item is Episode episode)
+                r.Issues.AddRange(FromEmby(item));
+                if (item is Episode)
                 {
-                    r.Issues.AddRange(Episodes.Judge(item.Path, episode.ParentIndexNumber, episode.IndexNumber, episode.IndexNumberEnd));
                     if (doubles.TryGetValue(item.Path, out var twice)) r.Issues.Add(twice);
                     if (showOf.TryGetValue(item.Path, out var showFolder))
                     {
@@ -223,7 +256,22 @@ namespace Emby.MediaHealth.ScheduledTasks
                 var fixNow = auto & FixRunner.For(r.Issues.Where(i => !state.IsIgnored(item.Path, i.Kind)));
                 if (fixNow != FixWhat.None)
                 {
-                    var why = await fixer.Fix(item.Path, state, s => Save(plugin, s), plugin.Backups, cfg.BackupFolder, TimeSpan.FromMinutes(3), ct, fixNow).ConfigureAwait(false);
+                    string why;
+                    try
+                    {
+                        why = await fixer.Fix(item.Path, state, s => Save(plugin, s), plugin.Backups, cfg.BackupFolder, TimeSpan.FromMinutes(3), ct, fixNow).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        summary.Stopped = true;
+                        summary.StopReason = "stopped";
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        // One file's fix going wrong (the share dropped out) must not end the run for the rest.
+                        why = ex.Message;
+                    }
                     if (why == null) summary.Fixed++;
                     else { summary.FixFailed++; notFixed.Add((item.Path, why)); log.Warn($"Not fixed {item.Path}: {why}"); }
                     // What the fix put right is no longer a problem to tell anyone about.
@@ -246,6 +294,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             LastResult = $"{(summary.Stopped ? "Stopped" : "Finished")} {DateTime.Now:d MMM HH:mm}: checked {summary.Checked}, {summary.WithProblems} with problems"
                          + (summary.Fixed + summary.FixFailed > 0 ? $", fixed {summary.Fixed}, not fixed {summary.FixFailed}" : "")
                          + (summary.Left > 0 ? $", {summary.Left} still to check" : "")
+                         + (summary.Unreachable > 0 ? $", {summary.Unreachable} couldn't be reached (drive or share offline?)" : "")
                          + (summary.StopReason != null ? $" ({summary.StopReason})" : "") + ".";
             log.Summary(LastResult);
             if (cfg.NotifyOnFindings)
@@ -257,8 +306,28 @@ namespace Emby.MediaHealth.ScheduledTasks
 
         private static bool Save(Plugin plugin, HealthState state)
         {
-            plugin.State.Save(state);
+            plugin.SaveState(state);
             return true;
+        }
+
+        /// <summary>The findings that come from what Emby says about the file, not from the file itself.</summary>
+        internal static readonly HashSet<string> EmbySide = new HashSet<string>
+        {
+            Kinds.YearMismatch, Kinds.TitleMismatch, Kinds.EpisodeMismatch, Kinds.EpisodeUnnumbered, Kinds.SeasonFolderMismatch
+        };
+
+        private static List<Issue> FromEmby(BaseItem item)
+        {
+            var found = new List<Issue>();
+            var (matchedName, matchedYear) = Matched(item);
+            var year = Metadata.Judge(item.Path, matchedName, matchedYear);
+            if (year != null) found.Add(year);
+            // A wrong year already says "wrong match": the title is only looked at when the year fits.
+            var title = year != null ? null : Metadata.JudgeTitle(item.Path, matchedYear, MatchedNames(item));
+            if (title != null) found.Add(title);
+            if (item is Episode episode)
+                found.AddRange(Episodes.Judge(item.Path, episode.ParentIndexNumber, episode.IndexNumber, episode.IndexNumberEnd));
+            return found;
         }
 
         private static bool Unchanged(string path, FileResult previous)

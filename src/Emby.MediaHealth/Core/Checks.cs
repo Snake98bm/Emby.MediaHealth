@@ -76,8 +76,9 @@ namespace Emby.MediaHealth.Core
             (DarOdd, "Unusual picture shape", "Check it plays the right shape. Fix the pixel shape by remux if not."),
             (Looks3D, "A 3D copy that Emby doesn't know is 3D",
                 "In Emby use Edit metadata and set the 3D format, or add .3D.HTAB (top and bottom) or .3D.HSBS (side by side) to the file name. This note goes away once Emby knows. If it is not 3D, mark it as fine."),
-            (YearMismatch, "Matched to a title from another year", "Use Identify in Emby with the right title and year."),
-            (TitleMismatch, "Matched to a different title than the folder's", "Check the title Emby shows. If it is the wrong one, use Identify in Emby. If it is right (a translated or alternative title), mark it as fine."),
+            (YearMismatch, "Matched to a title from another year",
+                "Look at which year is right. If Emby matched the wrong title, use Identify in Emby with the right title and year. If Emby's year is right and the folder's name is wrong, the Fix button renames the folder to Emby's year."),
+            (TitleMismatch, "Matched to a different title than the folder's", "Check the title Emby shows. If it is the wrong one, use Identify in Emby. If it is right, either mark it as fine (a translated or alternative title) or use the Fix button, which renames the folder to Emby's title."),
             (NfoBroken, "Metadata file (.nfo) can't be read",
                 "Emby can't use this file, so the match may be lost at the next library scan. Delete the .nfo and refresh the item's metadata so Emby writes a new one, or repair the file."),
             (ShowNfoBroken, "The show's metadata file (tvshow.nfo) can't be read",
@@ -96,12 +97,14 @@ namespace Emby.MediaHealth.Core
         };
 
         /// <summary>The kinds the plugin can fix itself, with a backup.</summary>
-        public static bool CanFix(string kind) => kind == SarMismatch || kind == SarOdd || kind == AudioTailSilent || kind == NfoBroken || kind == ShowNfoBroken;
+        public static bool CanFix(string kind) => kind == SarMismatch || kind == SarOdd || kind == AudioTailSilent || kind == NfoBroken || kind == ShowNfoBroken || kind == YearMismatch || kind == TitleMismatch;
 
         /// <summary>What the Fix button under a group of this kind does.</summary>
         public static string FixNote(string kind) =>
             kind == AudioTailSilent ? "Cuts the file where the picture ends (stream copy, no re-encode), with a backup. The end is checked for silence again first."
             : kind == NfoBroken || kind == ShowNfoBroken ? "Backs up the unreadable .nfo and takes it away, then has Emby write a new one from what it knows. Emby only writes one when the library has Nfo ticked under Metadata savers. The video itself is not touched."
+            : kind == YearMismatch ? "Only for files where Emby's year is the right one. Renames the folder, and the files in it that carry the old year in their name, to Emby's year, then has Emby scan the library. Nothing is rewritten or deleted; renaming back undoes it. For a show this renames the show's folder. Don't tick a file Emby matched to the wrong title: use Identify in Emby for that."
+            : kind == TitleMismatch ? "Only for files where Emby's title is the right one. Renames the folder to Emby's title and year, and the files in it that are named after the old folder, then has Emby scan the library. Nothing is rewritten or deleted; renaming back undoes it. For a show this renames the show's folder. Don't tick a file Emby matched to the wrong title: use Identify in Emby for that."
             : CanFix(kind) ? "Rewrites the pixel shape with a stream copy (no re-encode), with a backup."
             : null;
 
@@ -377,7 +380,8 @@ namespace Emby.MediaHealth.Core
             @"decode_slice_header|concealing|Last message repeated|Invalid NAL unit size|error while decoding MB|" +
             @"top block unavailable|left block unavailable|SEI type|Application provided invalid|" +
             // Old AVIs: MP3 audio that starts mid-frame, and a first picture that is not a keyframe. They play.
-            @"Header missing|first frame is no keyframe|aist#[^\]]*\] Error submitting packet to decoder",
+            @"Header missing|first frame is no keyframe|aist#[^\]]*\] Error submitting packet to decoder|" +
+            ErrorText.LeftOutMark,
             RegexOptions.Compiled);
 
         public static int Frames(string progress)

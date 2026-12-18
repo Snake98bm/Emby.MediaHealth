@@ -37,6 +37,53 @@ namespace Emby.MediaHealth.Core
         }
     }
 
+    /// <summary>
+    /// What a tool wrote to its error output, held to a size: the first <see cref="HeadChars"/> characters and the last
+    /// <see cref="TailChars"/>. ffmpeg lists the file's tracks, chapters and tags first and prints what was measured
+    /// (volumedetect's loudest sample, an SSIM score) last, so a file with a long chapter list must not push the
+    /// result out; keeping only the start did.
+    /// </summary>
+    public sealed class ErrorText
+    {
+        public const int HeadChars = 32000;
+        public const int TailChars = 16000;
+
+        /// <summary>Stands where lines were left out; <see cref="Decode.RealErrors"/> knows it is no error.</summary>
+        public const string LeftOutMark = "lines left out here by MediaHealth";
+
+        private readonly StringBuilder _head = new StringBuilder();
+        private readonly Queue<string> _tail = new Queue<string>();
+        private int _tailChars;
+        private int _dropped;
+
+        public void Add(string line)
+        {
+            if (line == null) return;
+            lock (_tail)
+            {
+                if (_tail.Count == 0 && _head.Length < HeadChars) { _head.AppendLine(line); return; }
+                _tail.Enqueue(line);
+                _tailChars += line.Length + 1;
+                while (_tailChars > TailChars && _tail.Count > 1)
+                {
+                    _tailChars -= _tail.Dequeue().Length + 1;
+                    _dropped++;
+                }
+            }
+        }
+
+        public override string ToString()
+        {
+            lock (_tail)
+            {
+                var all = new StringBuilder(_head.ToString());
+                if (_dropped > 0) all.AppendLine($"[{_dropped} {LeftOutMark}]");
+                foreach (var line in _tail) all.AppendLine(line);
+                return all.ToString().Trim();
+            }
+        }
+    }
+
     public class FfmpegRunner
     {
         private readonly Func<string> _ffmpegPath;
@@ -79,10 +126,10 @@ namespace Emby.MediaHealth.Core
             };
             foreach (var variable in _environment()) psi.EnvironmentVariables[variable.Key] = variable.Value;
 
-            var stderr = new StringBuilder();
+            var stderr = new ErrorText();
             using (var proc = new Process { StartInfo = psi })
             {
-                proc.ErrorDataReceived += (s, e) => { if (e.Data != null && stderr.Length < 16000) stderr.AppendLine(e.Data); };
+                proc.ErrorDataReceived += (s, e) => { stderr.Add(e.Data); };
                 try { proc.Start(); }
                 catch (Exception ex) when (ex is System.ComponentModel.Win32Exception || ex is InvalidOperationException)
                 {
@@ -97,7 +144,7 @@ namespace Emby.MediaHealth.Core
                     proc.WaitForExit();
                 }
                 ct.ThrowIfCancellationRequested();
-                return (new ProcessResult { ExitCode = proc.ExitCode, StdOut = string.Empty, StdErr = stderr.ToString().Trim() }, value);
+                return (new ProcessResult { ExitCode = proc.ExitCode, StdOut = string.Empty, StdErr = stderr.ToString() }, value);
             }
         }
 
@@ -121,13 +168,13 @@ namespace Emby.MediaHealth.Core
             }
 
             var stdout = new StringBuilder();
-            var stderr = new StringBuilder();
+            var stderr = new ErrorText();
 
             using (var proc = new Process { StartInfo = psi, EnableRaisingEvents = true })
             {
                 var exited = new TaskCompletionSource<bool>();
                 proc.OutputDataReceived += (s, e) => { if (e.Data != null) stdout.AppendLine(e.Data); };
-                proc.ErrorDataReceived += (s, e) => { if (e.Data != null && stderr.Length < 16000) stderr.AppendLine(e.Data); };
+                proc.ErrorDataReceived += (s, e) => { stderr.Add(e.Data); };
                 proc.Exited += (s, e) => exited.TrySetResult(true);
 
                 // A program or working folder the system can't use: a failure with the reason, not an error that stops the video.
@@ -148,7 +195,7 @@ namespace Emby.MediaHealth.Core
                 proc.WaitForExit();
                 ct.ThrowIfCancellationRequested();
 
-                return new ProcessResult { ExitCode = proc.ExitCode, StdOut = stdout.ToString(), StdErr = stderr.ToString().Trim() };
+                return new ProcessResult { ExitCode = proc.ExitCode, StdOut = stdout.ToString(), StdErr = stderr.ToString() };
             }
         }
     }

@@ -67,7 +67,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                         if (why == null) ok++;
                         else { failed++; log.Warn($"Not restored {b}: {why}"); }
                     }
-                    plugin.State.Save(state);
+                    plugin.SaveState(state);
 
                     var checker = new Checker(FfmpegRunner.FromEmby(_ffmpeg), _json);
                     var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
@@ -80,23 +80,47 @@ namespace Emby.MediaHealth.ScheduledTasks
                         var path = fix.Key;
                         if (cancellationToken.IsCancellationRequested) break;
                         string why;
-                        if (fix.Value == FixWhat.Nfo)
+                        try
                         {
-                            var (removed, problem) = NfoFixer.Fix(path, state, plugin.Backups, plugin.Configuration.BackupFolder, log);
-                            why = removed.Count == 0 ? problem : null;
-                            if (removed.Count > 0 && problem != null) log.Warn($"Not removed: {problem}");
-                            foreach (var nfo in removed) WriteNewNfo(path, nfo, log);
-                            plugin.State.Save(state);
+                            // More than one kind can be ticked for the same file: each is done in turn, the rename last
+                            // (it changes the file's path).
+                            why = null;
+                            var rewrite = fix.Value & FixWhat.All;
+                            if (fix.Value.HasFlag(FixWhat.Nfo))
+                            {
+                                var (removed, problem) = NfoFixer.Fix(path, state, plugin.Backups, plugin.Configuration.BackupFolder, log);
+                                if (removed.Count == 0) why = problem;
+                                else if (problem != null) log.Warn($"Not removed: {problem}");
+                                foreach (var nfo in removed) WriteNewNfo(path, nfo, log);
+                                plugin.SaveState(state);
+                            }
+                            if (rewrite != FixWhat.None)
+                                why = await runner.Fix(path, state, s => { plugin.SaveState(s); return true; }, plugin.Backups,
+                                    plugin.Configuration.BackupFolder, TimeSpan.FromMinutes(3), cancellationToken, rewrite).ConfigureAwait(false) ?? why;
+                            if (fix.Value.HasFlag(FixWhat.Year) || fix.Value.HasFlag(FixWhat.Title))
+                            {
+                                why = FixName(path, state, log, fix.Value.HasFlag(FixWhat.Title)) ?? why;
+                                plugin.SaveState(state);
+                            }
                         }
-                        else
-                            why = await runner.Fix(path, state, s => { plugin.State.Save(s); return true; }, plugin.Backups,
-                                plugin.Configuration.BackupFolder, TimeSpan.FromMinutes(3), cancellationToken, fix.Value).ConfigureAwait(false);
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            break;
+                        }
+                        catch (Exception ex)
+                        {
+                            // One file going wrong (the share dropped out, ffprobe missing) doesn't end the others.
+                            why = ex.Message;
+                        }
                         if (why == null) ok++;
                         else { failed++; log.Warn($"Not fixed {path}: {why}"); }
                         progress.Report(100.0 * ++n / fixes.Count);
                     }
-                    plugin.State.Save(state);
-                    LastResult = $"{DateTime.Now:d MMM HH:mm}: {ok} done, {failed} not done" + (failed > 0 ? $" (see log {log.FileName})" : "") + ".";
+                    plugin.SaveState(state);
+                    var left = fixes.Count - ok - failed;
+                    LastResult = $"{DateTime.Now:d MMM HH:mm}: {ok} done, {failed} not done"
+                                 + (cancellationToken.IsCancellationRequested && left > 0 ? $", stopped with {left} not started (tick them again to fix them)" : "")
+                                 + (failed > 0 ? $" (see log {log.FileName})" : "") + ".";
                     log.Summary(LastResult);
                 }
             }
@@ -104,6 +128,46 @@ namespace Emby.MediaHealth.ScheduledTasks
             {
                 TaskGate.Exit();
             }
+        }
+
+        /// <summary>
+        /// Renames the folder to the year Emby has (or, for <paramref name="title"/>, to Emby's title and year), with the
+        /// files in it that are named after it, then asks Emby to scan the library so it finds the new names.
+        /// </summary>
+        /// <returns>null when renamed, else why not.</returns>
+        private string FixName(string path, HealthState state, ILogger log, bool title)
+        {
+            if (state.IsRestored(path)) return "it was restored from its backup, so it is left as it is";
+            var item = _library.FindByPath(path, false);
+            if (item == null) return "Emby has no item for it; scan the library first";
+            var named = item is Episode ep ? (BaseItem)ep.Series : item;
+            if (named == null) return "Emby has no show for this episode";
+            var year = named.ProductionYear;
+            YearFixer.Renamed done;
+            string problem;
+            if (title)
+            {
+                if (Metadata.JudgeTitle(path, year, named.Name, named.OriginalTitle, named.SortName) == null)
+                    return "there is nothing left to fix: the folder's title and Emby's agree now";
+                var folderYear = Metadata.FolderYear(path).Year;
+                var useYear = year > 0 ? year : folderYear;
+                if (useYear == null) return "neither Emby nor the folder has a year for it";
+                (done, problem) = YearFixer.RenameToTitle(path, named.Name, useYear.Value);
+            }
+            else
+            {
+                if (year == null || year <= 0) return "Emby has no year for it";
+                if (Metadata.Judge(path, named.Name, year) == null) return "there is nothing left to fix: the folder's year and Emby's agree now";
+                (done, problem) = YearFixer.Rename(path, year.Value);
+            }
+            if (done == null) return problem;
+            YearFixer.Remap(state, done);
+            log.Info($"Renamed \"{done.OldFolder}\" to \"{System.IO.Path.GetFileName(done.NewFolder)}\" (Emby has {named.Name}, {year})"
+                     + (done.Files.Count > 0 ? "; files inside: " + string.Join(", ", done.Files.Select(f => $"{f.Key} -> {f.Value}")) : "")
+                     + ". To undo, rename them back.");
+            try { _library.QueueLibraryScan(); }
+            catch (Exception ex) { log.Warn($"Emby couldn't be asked to scan the library ({ex.Message}): run Scan Library Files so it finds the new names."); }
+            return null;
         }
 
         /// <summary>

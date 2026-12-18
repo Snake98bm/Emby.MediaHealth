@@ -20,7 +20,7 @@ namespace Emby.MediaHealth.Core
         /// <summary>The unreadable .nfo files that belong to this video: its own, and its show's tvshow.nfo.</summary>
         public static List<string> Broken(string videoPath)
         {
-            var found = Nfo.For(videoPath).Where(n => Nfo.FileProblem(n) != null).ToList();
+            var found = Nfo.For(videoPath).Where(n => Nfo.BadContent(n) != null).ToList();
             var show = BrokenShowNfo(videoPath);
             if (show != null) found.Add(show);
             return found.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -33,7 +33,8 @@ namespace Emby.MediaHealth.Core
             for (var level = 0; level <= MaxLevelsUp && !string.IsNullOrEmpty(dir); level++, dir = Path.GetDirectoryName(dir))
             {
                 var nfo = Path.Combine(dir, "tvshow.nfo");
-                if (File.Exists(nfo)) return Nfo.FileProblem(nfo) != null ? nfo : null;
+                // One that can't be opened right now is never taken away: nothing is known about what is in it.
+                if (File.Exists(nfo)) return Nfo.BadContent(nfo) != null ? nfo : null;
             }
             return null;
         }
@@ -48,8 +49,11 @@ namespace Emby.MediaHealth.Core
             string problem = null;
             foreach (var nfo in Broken(videoPath))
             {
-                var why = Nfo.FileProblem(nfo);
+                var why = Nfo.BadContent(nfo);
+                if (why == null) continue;
                 var result = BackupManager.Remove(nfo, mode, backupFolder);
+                // A backup of an earlier bad .nfo of the same name was in the way: it was renamed and stays on the list.
+                if (result.OlderBackupTo != null) BackupLedger.NoteSetAside(state, nfo, result);
                 if (!result.Success) { problem = Path.GetFileName(nfo) + ": " + result.Message; continue; }
                 if (result.NewBackup != null)
                 {
@@ -59,10 +63,23 @@ namespace Emby.MediaHealth.Core
                 removed.Add(nfo);
                 log?.Info($"Removed the unreadable {nfo} ({why})" + (result.NewBackup != null ? $"; backup {result.BackupPath}" : "; no backup kept"));
             }
-            if (removed.Count == 0) return (removed, problem ?? "there is nothing left to fix: no unreadable .nfo is there any more");
+            if (removed.Count == 0)
+                return (removed, problem ?? (CannotOpen(videoPath)
+                    ? "its .nfo can't be opened right now (in use, or no rights to it), so it was left alone: nothing is known about what is in it"
+                    : "there is nothing left to fix: no unreadable .nfo is there any more"));
             if (state.Results.TryGetValue(videoPath, out var r))
                 r.Issues = r.Issues.Where(i => i.Kind != Kinds.NfoBroken && i.Kind != Kinds.ShowNfoBroken || Still(videoPath, i.Kind)).ToList();
             return (removed, problem);
+        }
+
+        private static bool CannotOpen(string videoPath)
+        {
+            foreach (var nfo in Nfo.For(videoPath))
+            {
+                Nfo.FileProblem(nfo, out var wasRead);
+                if (!wasRead) return true;
+            }
+            return false;
         }
 
         private static bool Still(string videoPath, string kind) =>

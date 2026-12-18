@@ -81,6 +81,40 @@ namespace Emby.MediaHealth
             }
         }
 
+        // "Mark as fine" and "Put back" clicked while a check or fix is running. The running task holds the state in
+        // memory and saves over the file, so the click is kept here and goes in with the task's next save. (A full
+        // check takes days on a big library: the buttons used to answer "try again when it has finished".)
+        private readonly List<KeyValuePair<string, bool>> _ignoreOps = new List<KeyValuePair<string, bool>>();
+
+        internal void QueueIgnore(string key, bool undo)
+        {
+            lock (_ignoreOps) _ignoreOps.Add(new KeyValuePair<string, bool>(key, undo));
+        }
+
+        /// <param name="take">true for the save that makes them lasting; false to only show them.</param>
+        internal void ApplyIgnores(HealthState state, bool take)
+        {
+            lock (_ignoreOps)
+            {
+                foreach (var op in _ignoreOps)
+                {
+                    state.Ignored.RemoveAll(k => string.Equals(k, op.Key, StringComparison.OrdinalIgnoreCase));
+                    if (!op.Value) state.Ignored.Add(op.Key);
+                }
+                if (take) _ignoreOps.Clear();
+            }
+        }
+
+        /// <summary>Every save of the state goes through here, so waiting "Mark as fine" clicks are never lost.</summary>
+        internal void SaveState(HealthState state)
+        {
+            lock (_ignoreOps)
+            {
+                ApplyIgnores(state, true);
+                State.Save(state);
+            }
+        }
+
         // What the Fix button asked for (path → which fix), taken by the fix task.
         private Dictionary<string, FixWhat> _fixQueue = new Dictionary<string, FixWhat>(StringComparer.OrdinalIgnoreCase);
         private readonly object _fixLock = new object();
