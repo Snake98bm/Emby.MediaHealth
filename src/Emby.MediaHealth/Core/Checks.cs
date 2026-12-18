@@ -38,6 +38,7 @@ namespace Emby.MediaHealth.Core
     {
         public const string Zeroed = "zeroed";
         public const string ContentsChanged = "contents_changed";
+        public const string CopyDiffers = "copy_differs";
         public const string Unreadable = "unreadable";
         public const string Missing = "missing";
         public const string ZeroByte = "zero_byte";
@@ -67,6 +68,8 @@ namespace Emby.MediaHealth.Core
         {
             (ContentsChanged, "Contents changed but size and date didn't (possible bit rot)",
                 "The file's checksum no longer matches the one saved when it was first checked. Replace it from a good copy and check the disk's health."),
+            (CopyDiffers, "Copy differs from the original (bad copy or move?)",
+                "Another file with the same name and size is on record with a different checksum, so one of the two is damaged, unless one was changed on purpose. Play both, keep the good one, and copy it again. If both are fine, mark it as fine."),
             (Zeroed, "Damaged: blocks of zeros", "Replace the file with a new copy."),
             (Unreadable, "Can't be opened", "Replace the file, or remux it if only the header is bad."),
             (Missing, "File missing", "The file Emby lists is gone. Rescan the library or put the file back."),
@@ -543,6 +546,11 @@ namespace Emby.MediaHealth.Core
             var names = (matchedNames ?? new string[0]).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
             if (folderTitle.Length == 0 || names.Count == 0) return null;
             if (names.Any(n => SameTitle(folderTitle, n))) return null;
+            // A file with a name of its own in a folder named for a set (Orientation Day.avi in "Despicable Me - Minion
+            // Madness (2010)"): matched to what the file is called is right. Without this the re-match to the file's
+            // title was listed again, with the folder's title as the suggestion.
+            var fileTitle = YearInName.Split(System.IO.Path.GetFileNameWithoutExtension(path) ?? "")[0].Trim();
+            if (Words(fileTitle).Count > 0 && names.Any(n => SameTitle(fileTitle, n))) return null;
             return new Issue(Kinds.TitleMismatch, $"folder \"{folder}\" but Emby has {names[0]}" + (matchedYear > 0 ? $" ({matchedYear})" : ""));
         }
 

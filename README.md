@@ -7,6 +7,7 @@ An Emby plugin that checks movie and TV files for problems and fixes the ones it
 | Problem | How it is found | Fixed by the plugin? |
 |---|---|---|
 | Contents changed but size and date didn't (bit rot, bad disk or copy) | XXH64 checksum saved on the first full read, compared on later checks | No: replace from a good copy |
+| Copy differs from the original (bad copy or move) | A newly checked file with the same name and size as a file on record, at another path or at the path it was moved from (kept 180 days), but a different checksum. Needs "Keep a checksum of every file" | No: keep the good one and copy it again |
 | Damaged copy (blocks of zeros) | every 64 KiB block during the full read (or, with checksums off, a small read every 16 MiB); one run of 4 MiB, 4 MiB in total, or 3 runs of 1 MiB+ is flagged | No: replace the file |
 | Can't be opened, no video, empty, missing | ffprobe | No |
 | Start or end won't play (cut-short download) | decodes 6 s at the start and 6 s from 20 s before the picture's end. A start that gives no picture is tried again over 30 s and a minute in before it is called damage | No: replace the file |
@@ -115,3 +116,10 @@ that is fixed and restored.
 - **Backups tab**: holds the backup settings, lists backups with the date first, and has "Look for backup files on no list". That finds `.mediahealth.bak` files next to videos that are on no restore list. Nothing is deleted until files are ticked and "Delete ticked files" is clicked. A backup whose video is missing or empty is never deleted there, and nothing is looked for or deleted while a fix is running.
 - **Problems tab**: each group has "Select all" and "Mark ticked as fine".
 - Tabs are in the order Problems, Settings, Updates, Backups, Logs.
+
+## 0.2.13
+
+- **Start the check** (Settings): every day, every week (Sunday) or every month, with a start hour. A run only reads new files, changed files and files due for their re-check. Start times set by hand in Emby's Scheduled Tasks are left alone until this setting is changed.
+- **Copy differs from the original**: see the checks table. A moved file is compared with the checksum it had at its old path (kept 180 days).
+- **Estimated finish**: the status line says about how long the running check still needs, and the "Now" line says when a pixel-shape or trim fix should finish.
+- A file matched to its own name (Orientation Day.avi in a folder named for the set) is no longer listed as a title mismatch.

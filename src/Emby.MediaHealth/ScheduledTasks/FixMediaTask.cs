@@ -145,7 +145,13 @@ namespace Emby.MediaHealth.ScheduledTasks
                     {
                         var path = fix.Key;
                         if (cancellationToken.IsCancellationRequested) break;
-                        FixMediaTask.Now = $"Fixing {n + 1} of {fixes.Count} ({What(fix.Value)}): {path}";
+                        // Pixel shape and trim copy the whole file at the speed limit, so their end can be told ahead.
+                        string eta = null;
+                        if ((fix.Value & (FixWhat.PixelShape | FixWhat.SilentTail)) != 0)
+                        {
+                            try { eta = Eta.ForCopy(new System.IO.FileInfo(path).Length, cap(), DateTime.Now); } catch (Exception) { }
+                        }
+                        FixMediaTask.Now = $"Fixing {n + 1} of {fixes.Count} ({What(fix.Value)}): {path}" + (eta != null ? $". It {eta}." : "");
                         string why;
                         try
                         {

@@ -340,12 +340,28 @@ define(['loading'], function (loading) {
             el('mhKeepBackupsField').style.display = mode === 'None' ? 'none' : '';
         }
 
+        // "Start the check" shows what Emby really has for the task, and is only applied when it was changed here:
+        // start times set by hand in Emby's Scheduled Tasks are otherwise left alone.
+        var scheduleChanged = false;
+        function showSchedule(r) {
+            scheduleChanged = false;
+            view.querySelector('[name=RunEvery]').value = r.RunEvery || '';
+            view.querySelector('[name=RunAtHour]').value = r.RunAtHour;
+            el('mhScheduleText').textContent = 'Now: ' + (r.Text || '');
+            showRunAt();
+        }
+        function showRunAt() {
+            var every = view.querySelector('[name=RunEvery]').value;
+            el('mhRunAtField').style.display = every === 'Daily' || every === 'Weekly' ? '' : 'none';
+        }
+
         function loadSettings() {
             api().getPluginConfiguration(pluginId).then(function (c) {
                 var f = el('mhSettings');
                 bools.forEach(function (k) { view.querySelector('[name=' + k + ']').checked = !!c[k]; });
                 ints.concat(texts).forEach(function (k) { view.querySelector('[name=' + k + ']').value = c[k] == null ? '' : c[k]; });
                 showBackupFields();
+                return getJson('MediaHealth/Schedule').then(showSchedule, function () { });
             });
         }
 
@@ -357,7 +373,15 @@ define(['loading'], function (loading) {
                 bools.forEach(function (k) { c[k] = view.querySelector('[name=' + k + ']').checked; });
                 ints.forEach(function (k) { c[k] = parseInt(view.querySelector('[name=' + k + ']').value, 10) || 0; });
                 texts.forEach(function (k) { c[k] = view.querySelector('[name=' + k + ']').value; });
-                return api().updatePluginConfiguration(pluginId, c);
+                var every = view.querySelector('[name=RunEvery]').value;
+                var apply = scheduleChanged && !!every;
+                if (apply) {
+                    c.RunEvery = every;
+                    c.RunAtHour = parseInt(view.querySelector('[name=RunAtHour]').value, 10) || 0;
+                }
+                return api().updatePluginConfiguration(pluginId, c).then(function () {
+                    return apply ? post('MediaHealth/Schedule', {}).then(showSchedule) : null;
+                });
             }).then(function () {
                 loading.hide();
                 view.querySelectorAll('.mhSavedNote').forEach(function (x) { x.textContent = 'Saved.'; });
@@ -376,6 +400,9 @@ define(['loading'], function (loading) {
             });
         });
         view.querySelector('[name=BackupMode]').addEventListener('change', showBackupFields);
+        ['RunEvery', 'RunAtHour'].forEach(function (k) {
+            view.querySelector('[name=' + k + ']').addEventListener('change', function () { scheduleChanged = true; showRunAt(); });
+        });
         ['mhLogPick', 'mhLogShow', 'mhLogHideDetails'].forEach(function (id) { el(id).addEventListener('change', loadLog); });
         el('mhLogReload').addEventListener('click', loadLog);
         el('mhCleanLook').addEventListener('click', function () { cleanTicks = {}; post('MediaHealth/CleanBackups', {}).then(drawClean); });
