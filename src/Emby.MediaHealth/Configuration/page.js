@@ -3,8 +3,8 @@ define(['loading'], function (loading) {
 
     var pluginId = '27febe6d-0e83-4dcd-a564-2cecaf4780c2';
     var bools = ['CheckMovies', 'CheckEpisodes', 'PauseWhilePlaying', 'DecodeTests', 'AutoFixPixelShape', 'KeepChecksums', 'AutoTrimSilentTail', 'LimitFixSpeed', 'NotifyOnFindings', 'ShowInSidebar', 'AutoUpdate', 'RestartForUpdate', 'UpdateToBeta'];
-    var ints = ['MaxMinutesPerRun', 'MaxReadMBps', 'ZeroSampleStepMiB', 'RecheckDays', 'KeepBackupDays', 'KeepLogDays', 'SilentBelowDb'];
-    var texts = ['OnlyPathContains', 'BackupMode', 'BackupFolder'];
+    var ints = ['MaxMinutesPerRun', 'MaxReadMBps', 'ZeroSampleStepMiB', 'RecheckDays', 'DeepCheckMaxMinutes', 'KeepBackupDays', 'KeepLogDays', 'SilentBelowDb'];
+    var texts = ['OnlyPathContains', 'BackupMode', 'BackupFolder', 'DeepCheck'];
 
     function api() { return globalThis.ApiClient || window.ApiClient; }
     function getJson(path, query) { return api().getJSON(api().getUrl(path, query)); }

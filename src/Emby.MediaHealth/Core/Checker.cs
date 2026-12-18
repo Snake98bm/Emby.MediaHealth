@@ -80,6 +80,18 @@ namespace Emby.MediaHealth.Core
 
         /// <summary>Sound after the picture ends counts as silent at or below this peak, in dB.</summary>
         public double SilentBelowDb { get; set; } = -50;
+
+        /// <summary>The deep check: 0 off, 1 keyframes only, 2 full decode (see <see cref="DeepCheck"/>).</summary>
+        public int DeepLevel { get; set; }
+
+        /// <summary>The deep check of one file stops after this long (zero = no limit). Time spent paused doesn't count.</summary>
+        public TimeSpan DeepLimit { get; set; } = TimeSpan.FromMinutes(180);
+
+        /// <summary>Cap on how fast the deep check reads, MB/s (0 = no cap).</summary>
+        public int DeepMaxReadMBps { get; set; }
+
+        /// <summary>True while the deep check should stand still (something is playing): it stops and carries on from there after.</summary>
+        public Func<bool> Hold { get; set; }
     }
 
     /// <summary>Runs every check on one file. Reads only; never changes it.</summary>
@@ -222,7 +234,143 @@ namespace Emby.MediaHealth.Core
                 var videoEnd = (tail?.VideoEnd ?? await PictureEnd(path, probe, options.ToolTimeout, ct).ConfigureAwait(false)) - probe.Start;
                 if (videoEnd > 60) Add(await DecodeTest(path, videoEnd - 20, 6, true, options.ToolTimeout, ct).ConfigureAwait(false));
             }
+
+            if (options.DeepLevel > 0)
+            {
+                if (video != null)
+                    foreach (var i in await Deep(path, probe, size, tail != null, options, ct).ConfigureAwait(false)) Add(i);
+                // Also for a file with no picture to decode: it has had its turn, and isn't taken up again every run.
+                result.Deep = DeepCheck.Name(options.DeepLevel);
+            }
             return result;
+        }
+
+        /// <summary>
+        /// The deep check alone, for a file already checked that hasn't changed: nothing else is read again. Null when
+        /// the file can't be opened right now (it is tried again at the next run).
+        /// </summary>
+        public async Task<List<Issue>> DeepOnly(string path, bool tailListed, CheckOptions options, CancellationToken ct)
+        {
+            if (!File.Exists(path)) return null;
+            var (probe, _) = await ProbeOrTimeout(path, options.ToolTimeout, ct).ConfigureAwait(false);
+            if (probe == null) return null;
+            if (probe.MainVideo == null) return new List<Issue>();
+            return await Deep(path, probe, new FileInfo(path).Length, tailListed, options, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Decodes the film from start to end (<see cref="DeepCheck"/>). When something starts playing it stops, waits,
+        /// and carries on a few seconds before where it was, so an evening of viewing doesn't send it back to the start.
+        /// </summary>
+        public async Task<List<Issue>> Deep(string path, Probe probe, long size, bool tailListed, CheckOptions options, CancellationToken ct)
+        {
+            var level = options.DeepLevel;
+            var duration = probe.Duration;
+            var outcome = new DeepCheck.Outcome { Level = level, LimitMinutes = options.DeepLimit.TotalMinutes };
+            var cap = FfmpegArgs.ReadCap(size, duration, options.DeepMaxReadMBps);
+            var gate = new object();
+            var running = System.Diagnostics.Stopwatch.StartNew();
+            double from = 0;
+            long framesBefore = 0;
+
+            while (true)
+            {
+                while (options.Hold != null && options.Hold())
+                {
+                    running.Stop();
+                    await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
+                }
+                running.Start();
+
+                var part = from;
+                var afterSeek = part >= 1;
+                double partTime = 0;
+                long partFrames = 0;
+                var held = false;
+                var timedOut = false;
+                ProcessResult r = null;
+                using (var stop = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                using (var watchEnd = new CancellationTokenSource())
+                {
+                    var watch = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            while (true)
+                            {
+                                await Task.Delay(TimeSpan.FromSeconds(3), watchEnd.Token).ConfigureAwait(false);
+                                if (options.Hold != null && options.Hold()) { held = true; stop.Cancel(); return; }
+                                if (options.DeepLimit > TimeSpan.Zero && running.Elapsed > options.DeepLimit) { timedOut = true; stop.Cancel(); return; }
+                            }
+                        }
+                        catch (OperationCanceledException) { }
+                        catch (ObjectDisposedException) { }
+                    });
+                    try
+                    {
+                        r = await _ffmpeg.RunFfmpeg(DeepCheck.Args(path, level, part, cap), stop.Token,
+                            line =>
+                            {
+                                var t = DeepCheck.ProgressSeconds(line);
+                                var f = DeepCheck.ProgressFrames(line);
+                                lock (gate)
+                                {
+                                    if (t.HasValue && t.Value > partTime) partTime = t.Value;
+                                    if (f.HasValue && f.Value > partFrames) partFrames = f.Value;
+                                }
+                            },
+                            line =>
+                            {
+                                if (!DeepCheck.IsError(line, afterSeek)) return;
+                                lock (gate)
+                                {
+                                    outcome.ErrorCount++;
+                                    if (outcome.Errors.Count < 5) outcome.Errors.Add(line.Trim());
+                                }
+                            }).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        r = null;
+                    }
+                    finally
+                    {
+                        watchEnd.Cancel();
+                        await watch.ConfigureAwait(false);
+                    }
+                }
+
+                lock (gate)
+                {
+                    outcome.PictureEnd = Math.Max(outcome.PictureEnd, part + partTime);
+                    outcome.Frames = framesBefore + partFrames;
+                    framesBefore = outcome.Frames;
+                }
+
+                if (r != null && cap.Count > 0 && FfmpegArgs.ReadCapRefused(r.StdErr))
+                {
+                    // An ffmpeg too old for the read cap: once more without it.
+                    cap = new List<string>();
+                    lock (gate) { outcome.Errors.Clear(); outcome.ErrorCount = 0; }
+                    continue;
+                }
+                if (r != null) { outcome.ExitCode = r.ExitCode; break; }
+                if (timedOut) { outcome.TimedOut = true; break; }
+                if (held)
+                {
+                    // Carry on a little before where it stopped. A part that made no headway starts where it did.
+                    from = Math.Max(part, outcome.PictureEnd - 10);
+                    continue;
+                }
+                break;
+            }
+
+            // Where the sound ends, when the file says so for a sound track; a file with subtitles running past the
+            // film makes its overall length no guide.
+            var soundEnds = probe.streams.Where(s => s.codec_type == "audio" && s.Length.HasValue).Select(s => s.Start + s.Length.Value - probe.Start).ToList();
+            double? soundEnd = soundEnds.Count > 0 ? soundEnds.Max()
+                : probe.Count("audio") > 0 && probe.Count("subtitle") == 0 && duration > 0 ? duration : (double?)null;
+            return DeepCheck.Judge(outcome, size, duration, soundEnd, tailListed);
         }
 
         private static FileStream OpenSequential(string path) =>

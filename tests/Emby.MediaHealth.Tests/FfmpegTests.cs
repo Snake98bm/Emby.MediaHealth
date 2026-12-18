@@ -340,6 +340,83 @@ public sealed class FfmpegTests : IDisposable
         Assert.Contains(r.Issues, i => i.Kind == Kinds.Unreadable);
     }
 
+    private static void Scramble(string path, double at, int bytes)
+    {
+        using var f = new FileStream(path, FileMode.Open, FileAccess.ReadWrite);
+        var junk = new byte[bytes];
+        new Random(7).NextBytes(junk);
+        f.Position = (long)(f.Length * at);
+        f.Write(junk, 0, junk.Length);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task The_deep_check_finds_damage_in_the_middle_and_nothing_in_a_good_file(int level)
+    {
+        NeedFfmpeg();
+        var good = await Make("deepgood" + level, 150);
+        var options = new CheckOptions { ZeroStepBytes = ZeroScan.MiB, DeepLevel = level };
+        var r = await _checker.Check(good, options, null, CancellationToken.None);
+        Assert.Empty(r.Issues);
+        Assert.Equal(DeepCheck.Name(level), r.Deep);
+
+        // Junk over a stretch in the middle: the start and end still play, so only the deep check sees it.
+        var bad = await Make("deepbad" + level, 150);
+        Scramble(bad, 0.5, 200000);
+        var plain = await _checker.Check(bad, new CheckOptions { ZeroStepBytes = ZeroScan.MiB }, null, CancellationToken.None);
+        Assert.DoesNotContain(plain.Issues, i => DeepCheck.IsDeepKind(i.Kind));
+        Assert.Null(plain.Deep);
+        var deep = await _checker.DeepOnly(bad, false, options, CancellationToken.None);
+        var found = Assert.Single(deep, i => i.Kind == Kinds.DeepErrors);
+        Assert.Contains(DeepCheck.Words(level), found.Detail);
+    }
+
+    [Fact]
+    public async Task The_deep_check_waits_for_playback_and_carries_on_where_it_stopped()
+    {
+        NeedFfmpeg();
+        var path = await Make("deephold", 600);
+        var asked = 0;
+        // "Playing" for the watcher's second and third look: the decode is stopped part-way once, then carries on.
+        var options = new CheckOptions { DeepLevel = 2, DeepMaxReadMBps = 0, Hold = () => { var n = Interlocked.Increment(ref asked); return n == 3 || n == 4; } };
+        var probe = await _checker.ProbeFile(path, TimeSpan.FromSeconds(30), CancellationToken.None);
+        var issues = await _checker.Deep(path, probe, new FileInfo(path).Length, false, options, CancellationToken.None);
+        Assert.Empty(issues);
+    }
+
+    [Fact]
+    public async Task The_deep_check_stops_at_its_time_limit_without_calling_it_damage()
+    {
+        NeedFfmpeg();
+        var path = await Make("deeplimit", 600);
+        // Held to playback speed by a tiny read cap, so the limit is reached long before the end.
+        var options = new CheckOptions { DeepLevel = 2, DeepMaxReadMBps = 1, DeepLimit = TimeSpan.FromSeconds(4) };
+        var probe = await _checker.ProbeFile(path, TimeSpan.FromSeconds(30), CancellationToken.None);
+        var size = new FileInfo(path).Length;
+        // 1 MB/s is above this clip's bitrate: the cap floors at playback speed, 600 s of film.
+        var issues = await _checker.Deep(path, probe, size, false, options, CancellationToken.None);
+        var one = Assert.Single(issues);
+        Assert.Equal(Kinds.DeepTimeout, one.Kind);
+    }
+
+    [Fact]
+    public async Task A_picture_that_stops_half_way_is_found_by_the_deep_check()
+    {
+        NeedFfmpeg();
+        // An MP4 like the two M*A*S*H episodes: picture for 70 s, sound for 200 s.
+        var path = Path.Combine(_dir, "half.mp4");
+        var r = await _runner.RunFfmpeg(new List<string> { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12:duration=70",
+            "-f", "lavfi", "-i", "sine=duration=200", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", path }, CancellationToken.None);
+        Assert.True(r.Success, r.StdErr);
+        var probe = await _checker.ProbeFile(path, TimeSpan.FromSeconds(30), CancellationToken.None);
+        var issues = await _checker.Deep(path, probe, new FileInfo(path).Length, false, new CheckOptions { DeepLevel = 1 }, CancellationToken.None);
+        var one = Assert.Single(issues);
+        Assert.Equal(Kinds.PictureEndsEarly, one.Kind);
+        // Already listed as sound running on after the picture: not said twice.
+        Assert.Empty(await _checker.Deep(path, probe, new FileInfo(path).Length, true, new CheckOptions { DeepLevel = 1 }, CancellationToken.None));
+    }
+
     private sealed class NullLog : ILogger
     {
         public void Info(string message, params object[] paramList) { }

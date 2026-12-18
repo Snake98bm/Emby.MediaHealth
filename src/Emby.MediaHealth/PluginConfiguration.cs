@@ -41,6 +41,15 @@ namespace Emby.MediaHealth
         public bool KeepChecksums { get; set; } = true;
         public bool DecodeTests { get; set; } = true;
 
+        /// <summary>
+        /// The deep check: "" off, "Keyframes" or "Full". Decodes each film from start to end once, to find damage in
+        /// the middle that the start and end tests can't see. Off by default: it reads every file again.
+        /// </summary>
+        public string DeepCheck { get; set; } = "";
+
+        /// <summary>The deep check of one file stops after this many minutes (0 = no limit).</summary>
+        public int DeepCheckMaxMinutes { get; set; } = 180;
+
         /// <summary>Unchanged files are checked again after this many days (0 = never).</summary>
         public int RecheckDays { get; set; } = 90;
 

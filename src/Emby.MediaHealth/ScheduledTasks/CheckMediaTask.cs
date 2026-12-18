@@ -214,7 +214,11 @@ namespace Emby.MediaHealth.ScheduledTasks
                 Hold = () => cfg.PauseWhilePlaying && _sessions.Sessions.Any(s => s.NowPlayingItem != null),
                 HoldChanged = held => log.Info(held ? "Paused in the middle of a file: something is playing" : "Carrying on: nothing is playing")
             };
-            var options = new CheckOptions { ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb };
+            var options = new CheckOptions { ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb,
+                DeepLevel = DeepCheck.Level(cfg.DeepCheck), DeepLimit = TimeSpan.FromMinutes(Math.Max(0, cfg.DeepCheckMaxMinutes)), DeepMaxReadMBps = Math.Max(0, cfg.MaxReadMBps),
+                Hold = () => cfg.PauseWhilePlaying && _sessions.Sessions.Any(s => s.NowPlayingItem != null)
+            };
+            if (options.DeepLevel > 0) log.Info($"Deep check: {DeepCheck.Words(options.DeepLevel)}, once per file");
             var summary = new RunSummary { LogFile = log.FileName };
             var lastSave = DateTime.UtcNow;
 
@@ -270,12 +274,46 @@ namespace Emby.MediaHealth.ScheduledTasks
                     // A click that came in while the token was being set up.
                     if (plugin.HasQueuedWork) { n--; continue; }
                     state.Results.TryGetValue(item.Path, out var previous);
+                    if (DeepOnlyDue(previous, item.Path, cfg))
+                    {
+                        // Checked before and unchanged: only the deep check it hasn't had yet. Nothing else is read again.
+                        var tailListed = previous.Issues.Any(i => i.Kind == Kinds.AudioTailSilent || i.Kind == Kinds.AudioTailSound);
+                        var deep = await checker.DeepOnly(item.Path, tailListed, options, file.Token).ConfigureAwait(false);
+                        if (deep == null)
+                        {
+                            log.Warn($"Deep check skipped for now, the file can't be opened: {item.Path}");
+                            summary.Unreachable++;
+                        }
+                        else
+                        {
+                            var had = new HashSet<string>(previous.Issues.Select(i => i.Kind));
+                            previous.Issues.RemoveAll(i => DeepCheck.IsDeepKind(i.Kind));
+                            previous.Issues.AddRange(deep);
+                            previous.Deep = DeepCheck.Name(options.DeepLevel);
+                            summary.Checked++;
+                            if (deep.Count > 0)
+                            {
+                                summary.WithProblems++;
+                                log.Info($"{item.Path}: " + string.Join("; ", deep.Select(i => $"{Kinds.Title(i.Kind)} ({i.Detail})")));
+                                var freshDeep = deep.Where(i => !had.Contains(i.Kind) && !state.IsIgnored(item.Path, i.Kind)).ToList();
+                                if (freshDeep.Count > 0) newlyFound.Add((item.Path, RunNotice.What(freshDeep)));
+                            }
+                        }
+                        progress.Report(100.0 * (n + 1) / due.Count);
+                        if (DateTime.UtcNow - lastSave > TimeSpan.FromMinutes(2))
+                        {
+                            Save(plugin, state);
+                            lastSave = DateTime.UtcNow;
+                        }
+                        continue;
+                    }
                     if (cfg.KeepChecksums && Unchanged(item.Path, previous))
                     {
                         // Same size and date as when it was checked: compare the checksum only.
                         r = await checker.Recheck(item.Path, previous, options, limiter, file.Token).ConfigureAwait(false);
                         if (r == null)
                         {
+                            // (A deep check it still lacks comes at the next run, by itself.)
                             previous.CheckedUtc = DateTime.UtcNow;
                             summary.Checked++;
                             progress.Report(100.0 * (n + 1) / due.Count);
@@ -516,18 +554,29 @@ namespace Emby.MediaHealth.ScheduledTasks
             catch (Exception) { return false; }
         }
 
+        /// <summary>A file on record, unchanged and not due for its re-check, that only lacks the deep check asked for.</summary>
+        internal static bool DeepOnlyDue(FileResult previous, string path, PluginConfiguration cfg)
+        {
+            if (previous?.Stamp == null || !DeepCheck.Wanted(cfg.DeepCheck, previous.Deep)) return false;
+            if (cfg.RecheckDays > 0 && DateTime.UtcNow - previous.CheckedUtc > TimeSpan.FromDays(cfg.RecheckDays)) return false;
+            try { return FileStamp.Of(path).Matches(previous.Stamp); }
+            catch (Exception) { return false; }
+        }
+
         internal static bool IsDue(HealthState state, string path, PluginConfiguration cfg)
         {
             if (!state.Results.TryGetValue(path, out var r) || r.Stamp == null) return true;
             if (cfg.RecheckDays > 0 && DateTime.UtcNow - r.CheckedUtc > TimeSpan.FromDays(cfg.RecheckDays)) return true;
             try
             {
-                return !FileStamp.Of(path).Matches(r.Stamp);
+                if (!FileStamp.Of(path).Matches(r.Stamp)) return true;
             }
             catch (Exception)
             {
                 return false;
             }
+            // Unchanged and not due: only when a deeper check is asked for than this file has had.
+            return DeepCheck.Wanted(cfg.DeepCheck, r.Deep);
         }
 
         /// <returns>false when the run was stopped while waiting. Comes back early when a fix was asked for.</returns>

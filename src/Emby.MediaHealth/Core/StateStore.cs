@@ -49,6 +49,9 @@ namespace Emby.MediaHealth.Core
 
         /// <summary>XXH64 of the whole file when it was last read in full; null when checksums are off.</summary>
         public string Hash { get; set; }
+
+        /// <summary>The deep check this file has had ("Keyframes" or "Full"); null when none. It is done once per level.</summary>
+        public string Deep { get; set; }
         public List<Issue> Issues { get; set; } = new List<Issue>();
     }
 
