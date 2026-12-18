@@ -105,6 +105,28 @@ namespace Emby.MediaHealth
             }
         }
 
+        private CleanupJob _cleanup;
+        private readonly object _cleanupLock = new object();
+
+        /// <summary>The Backups tab's clean-up of backup files on no list. <paramref name="roots"/> gives the library folders.</summary>
+        internal CleanupJob Cleanup(Func<IEnumerable<string>> roots)
+        {
+            lock (_cleanupLock)
+            {
+                return _cleanup ?? (_cleanup = new CleanupJob(roots,
+                    () => State.Load().Backups.Select(b => b.BackupPath).ToList(),
+                    () => ScheduledTasks.FixMediaTask.Now != null || HasQueuedWork ? "A fix is being done right now. Try again when it has finished." : null,
+                    line =>
+                    {
+                        try { File.AppendAllText(Path.Combine(LogDirectory, CleanupLogName()), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} Info  {line}{Environment.NewLine}"); }
+                        catch (Exception) { }
+                    }));
+            }
+        }
+
+        // One clean-up log per day, named so the Logs tab and the run log clean-up both find it.
+        private static string CleanupLogName() => $"{RunLogPrefix}-cleanup-{DateTime.Now:yyyyMMdd}-000000.txt";
+
         /// <summary>Every save of the state goes through here, so waiting "Mark as fine" clicks are never lost.</summary>
         internal void SaveState(HealthState state)
         {

@@ -25,6 +25,9 @@
         #mediaHealthPage .mh-suggest { margin-top:.3em; font-size:.92em; }
         #mediaHealthPage .mh-nfo { white-space:pre-wrap; word-break:break-all; max-height:16em; overflow:auto; margin:.4em 0 0; padding:.5em; background:rgba(0,0,0,.25); font-size:.85em; }
         #mediaHealthPage .mh-btn[disabled] { opacity:.45; cursor:default; }
+        #mediaHealthPage .mh-logbar { display:flex; flex-wrap:wrap; gap:.8em 1.2em; align-items:flex-end; margin-bottom:.8em; }
+        #mediaHealthPage .mh-logbar .mh-field, #mediaHealthPage .mh-logbar .mh-check { margin:0; }
+        #mediaHealthPage textarea#mhLogText { width:100%; box-sizing:border-box; font-family:monospace; font-size:.85em; white-space:pre; background:rgba(128,128,128,.05); color:inherit; border:1px solid var(--mh-line); border-radius:8px; padding:.6em; }
         #mediaHealthPage .mh-scroll { max-height: 30em; overflow-y: auto; }
         #mediaHealthPage .mh-path { opacity: .65; font-size: .88em; word-break: break-all; }
         #mediaHealthPage .mh-ignored { opacity: .5; }
@@ -51,6 +54,7 @@
         <button type="button" class="mh-tab" data-tab="settings" aria-selected="false">Settings</button>
         <button type="button" class="mh-tab" data-tab="updates" aria-selected="false">Updates</button>
         <button type="button" class="mh-tab" data-tab="backups" aria-selected="false">Backups</button>
+        <button type="button" class="mh-tab" data-tab="logs" aria-selected="false">Logs</button>
       </div>
       <div class="mh-panel mh-active" data-panel="problems">
         <label class="mh-check"><input type="checkbox" id="mhShowIgnored"> Show findings marked as fine</label>
@@ -73,8 +77,38 @@
         <button is="emby-button" type="submit" form="mhSettings" class="mh-btn mh-primary">Save</button> <span class="mhSavedNote"></span>
       </div>
       <div class="mh-panel" data-panel="backups">
+        <div class="mh-field"><label>Where backups go</label>
+          <select name="BackupMode" form="mhSettings"><option value="NextToOriginal">Next to the original (.mediahealth.bak)</option><option value="BackupFolder">In a backup folder</option><option value="None">No backup</option></select></div>
+        <div class="mh-field" id="mhBackupFolderField"><label>Backup folder</label><input type="text" name="BackupFolder" form="mhSettings"><div class="mh-help">Backups are copied here, in folders named like the original's path.</div></div>
+        <div class="mh-field" id="mhKeepBackupsField"><label>Keep backups for (days)</label><input type="number" min="0" name="KeepBackupDays" form="mhSettings"><div class="mh-help">0 means keep them until deleted by hand.</div></div>
+        <button is="emby-button" type="submit" form="mhSettings" class="mh-btn mh-primary">Save</button> <span class="mhSavedNote"></span>
+        <h3>Backups kept now</h3>
         <p class="mh-help">Backups of files MediaHealth fixed. Restore puts the original back, and that file is then never fixed again automatically. Backups older than the "Keep backups" setting are deleted at the start of a check run.</p>
         <div id="mhBackups"></div>
+        <h3>Backup files on no list</h3>
+        <p class="mh-help">A .mediahealth.bak file next to a video that is not on the list above, for example after the plugin's settings were lost. Looking only reads folder lists. Nothing is deleted until you tick files and click Delete. A backup whose video is missing or empty can't be deleted here, because it may be the only copy.</p>
+        <div class="mh-buttons">
+          <button is="emby-button" type="button" class="mh-btn" id="mhCleanLook">Look for backup files on no list</button>
+          <button is="emby-button" type="button" class="mh-btn" id="mhCleanDelete" disabled>Delete ticked files</button>
+        </div>
+        <div class="mh-status" id="mhCleanText"></div>
+        <div id="mhCleanList"></div>
+      </div>
+      <div class="mh-panel" data-panel="logs">
+        <p class="mh-help">Each check and each fix run writes its own log. The newest is shown first.</p>
+        <div class="mh-logbar">
+          <div class="mh-field"><label for="mhLogPick">Logs</label><select id="mhLogPick"></select></div>
+          <div class="mh-field"><label for="mhLogShow">Show</label><select id="mhLogShow"><option value="all">Everything</option><option value="problems">Only warnings and errors</option></select></div>
+          <label class="mh-check"><input type="checkbox" id="mhLogHideDetails"> Hide detail lines</label>
+          <button is="emby-button" type="button" class="mh-btn" id="mhLogReload">Reload</button>
+          <button is="emby-button" type="button" class="mh-btn" id="mhLogCopyPath">Copy path</button>
+          <button is="emby-button" type="button" class="mh-btn" id="mhLogDownload">Download</button>
+        </div>
+        <div class="mh-path" id="mhLogPath"></div>
+        <textarea id="mhLogText" rows="26" readonly spellcheck="false"></textarea>
+        <div class="mh-help" id="mhLogNote"></div>
+        <div class="mh-field" style="margin-top:1.2em"><label>Keep run logs for (days)</label><input type="number" min="1" name="KeepLogDays" form="mhSettings"><div class="mh-help">The newest 30 are always kept.</div></div>
+        <button is="emby-button" type="submit" form="mhSettings" class="mh-btn mh-primary">Save</button> <span class="mhSavedNote"></span>
       </div>
       <div class="mh-panel" data-panel="settings">
         <form id="mhSettings">
@@ -101,11 +135,6 @@
           <label class="mh-check"><input type="checkbox" name="AutoTrimSilentTail"> Trim silent sound that runs on after the picture ends during the scheduled run</label>
           <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Off: those files are only listed, and trimmed with the Fix button. The file is cut where the picture ends. Sound that isn't silent is never trimmed.</div>
           <div class="mh-field"><label>Counts as silent at or below (dB)</label><input type="number" max="0" name="SilentBelowDb"><div class="mh-help">The loudest sample after the picture ends, over every audio track. -50 is quieter than room noise; digital silence is about -91. Closer to 0 trims more.</div></div>
-          <div class="mh-field"><label>Backups</label>
-            <select name="BackupMode"><option value="NextToOriginal">Next to the original (.mediahealth.bak)</option><option value="BackupFolder">In a backup folder</option><option value="None">No backup</option></select></div>
-          <div class="mh-field" id="mhBackupFolderField"><label>Backup folder</label><input type="text" name="BackupFolder"><div class="mh-help">Backups are copied here, in folders named like the original's path.</div></div>
-          <div class="mh-field" id="mhKeepBackupsField"><label>Keep backups for (days)</label><input type="number" min="0" name="KeepBackupDays"><div class="mh-help">0 means keep them until deleted by hand.</div></div>
-          <div class="mh-field"><label>Keep run logs for (days)</label><input type="number" min="1" name="KeepLogDays"></div>
           <button is="emby-button" type="submit" class="mh-btn mh-primary">Save</button> <span class="mhSavedNote"></span>
         </form>
       </div>

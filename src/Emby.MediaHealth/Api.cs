@@ -51,6 +51,71 @@ namespace Emby.MediaHealth
         public string Kind { get; set; }
     }
 
+    [Route("/MediaHealth/CleanBackups", "GET", Summary = "How the look for backup files on no list is going", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class GetCleanBackups : IReturn<CleanBackupsDto>
+    {
+    }
+
+    [Route("/MediaHealth/CleanBackups", "POST", Summary = "Looks for backup files on no list, or deletes the ticked ones", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class StartCleanBackups : IReturn<CleanBackupsDto>
+    {
+        /// <summary>Empty: only look. Paths from the last look, one per line: delete those. Needs Confirm "delete".</summary>
+        public string Paths { get; set; }
+
+        public string Confirm { get; set; }
+    }
+
+    public class CleanBackupsDto
+    {
+        public bool Running { get; set; }
+        public string Text { get; set; }
+
+        /// <summary>Null until a look has finished.</summary>
+        public List<CleanFileDto> Files { get; set; }
+    }
+
+    public class CleanFileDto
+    {
+        public string Path { get; set; }
+        public string OriginalPath { get; set; }
+        public string Size { get; set; }
+        public bool CanDelete { get; set; }
+    }
+
+    [Route("/MediaHealth/LogView", "GET", Summary = "One run log and the list of run logs, for the Logs tab", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class GetLogView : IReturn<LogViewDto>
+    {
+        /// <summary>A name from the list; anything else gives the newest log.</summary>
+        public string Name { get; set; }
+
+        /// <summary>Only warnings and errors.</summary>
+        public bool Problems { get; set; }
+
+        /// <summary>Leave out Debug lines.</summary>
+        public bool HideDetails { get; set; }
+
+        /// <summary>All of the log (for saving it), not only the end that fits the page.</summary>
+        public bool Whole { get; set; }
+    }
+
+    public class LogViewDto
+    {
+        /// <summary>Run log file names, newest first.</summary>
+        public List<string> Logs { get; set; }
+
+        public string Name { get; set; }
+        public string Text { get; set; }
+
+        /// <summary>Where the file is on the Emby server.</summary>
+        public string Path { get; set; }
+
+        /// <summary>Warnings and errors in the whole log.</summary>
+        public int ProblemCount { get; set; }
+    }
+
     public class NfoDto
     {
         public string Path { get; set; }
@@ -104,6 +169,9 @@ namespace Emby.MediaHealth
     public class SetIgnored : IReturn<ResultsDto>
     {
         public string Path { get; set; }
+        /// <summary>Several files of the same kind at once, one per line (the group's "Mark ticked as fine").</summary>
+        public string Paths { get; set; }
+
         public string Kind { get; set; }
         public bool Undo { get; set; }
 
@@ -175,7 +243,32 @@ namespace Emby.MediaHealth
     {
         private readonly ITaskManager _tasks;
 
-        public Api(ITaskManager tasks) => _tasks = tasks;
+        private readonly MediaBrowser.Controller.Library.ILibraryManager _library;
+
+        public Api(ITaskManager tasks, MediaBrowser.Controller.Library.ILibraryManager library)
+        {
+            _tasks = tasks;
+            _library = library;
+        }
+
+        private CleanupJob Cleanup => Plugin.Cleanup(() => _library.GetVirtualFolders().SelectMany(f => f.Locations ?? new string[0]).ToList());
+
+        private static CleanBackupsDto Clean(CleanupJob.View v) => new CleanBackupsDto
+        {
+            Running = v.Running,
+            Text = v.Text,
+            Files = v.Files?.Select(f => new CleanFileDto { Path = f.Path, OriginalPath = f.OriginalPath, Size = BackupCleanup.Size(f.Bytes), CanDelete = f.CanDelete }).ToList()
+        };
+
+        public object Get(GetCleanBackups request) => Clean(Cleanup.Current());
+
+        public object Post(StartCleanBackups request)
+        {
+            var ticked = (request.Paths ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
+            if (ticked.Count == 0) return Clean(Cleanup.StartLook());
+            if (request.Confirm != "delete") return Clean(Cleanup.Current());
+            return Clean(Cleanup.StartDelete(ticked));
+        }
 
         private static Plugin Plugin => Plugin.Instance ?? throw new InvalidOperationException("MediaHealth isn't loaded.");
 
@@ -219,6 +312,27 @@ namespace Emby.MediaHealth
             Plugin.QueueFixes(known.Select(p => new KeyValuePair<string, FixWhat>(p, what)));
             _tasks.QueueIfNotRunning<FixMediaTask>();
             return Build(false, $"Fixing {known.Count} file{(known.Count == 1 ? "" : "s")}, started at {DateTime.Now:HH:mm}.");
+        }
+
+        /// <summary>A run log for the Logs tab. Only names that are run logs in Emby's log folder are read, because the name comes from the browser.</summary>
+        public object Get(GetLogView request)
+        {
+            var directory = Plugin.LogDirectory;
+            List<string> logs;
+            try { logs = RunLog.ListFiles(directory); }
+            catch (Exception ex) { return new LogViewDto { Logs = new List<string>(), Text = "Couldn't list the run logs: " + ex.Message }; }
+            var name = logs.Contains(request.Name) ? request.Name : logs.FirstOrDefault();
+            if (name == null) return new LogViewDto { Logs = logs, Text = "No run log yet. Click Check now to create one." };
+            var dto = new LogViewDto { Logs = logs, Name = name, Path = System.IO.Path.Combine(directory, name) };
+            try
+            {
+                var text = RunLog.Filter(RunLog.ReadAll(directory, name), request.Problems, request.HideDetails, out var problems);
+                dto.ProblemCount = problems;
+                dto.Text = request.Whole ? text : RunLog.CutForDisplay(text);
+                if (text.Length == 0) dto.Text = request.Problems ? "No warnings or errors in this log." : "This log is empty.";
+            }
+            catch (Exception ex) { dto.Text = "Couldn't read the run log: " + ex.Message; }
+            return dto;
         }
 
         /// <summary>The .nfo a finding is about, so it can be read on the page: a browser can't open a file on a share.</summary>
@@ -293,11 +407,12 @@ namespace Emby.MediaHealth
 
         public object Post(SetIgnored request)
         {
-            var key = HealthState.IgnoreKey(request.Path ?? "", request.Kind ?? "");
-            Plugin.QueueIgnore(key, request.Undo);
+            var paths = (request.Paths ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(p => p.Trim()).Where(p => p.Length > 0).ToList();
+            if (!string.IsNullOrEmpty(request.Path)) paths.Add(request.Path);
+            foreach (var path in paths) Plugin.QueueIgnore(HealthState.IgnoreKey(path, request.Kind ?? ""), request.Undo);
             // A running check or fix holds the list in memory and saves it itself: the click goes in with its next save.
             if (!TaskGate.IsBusy) Plugin.SaveState(Plugin.State.Load());
-            return Build(request.IncludeIgnored, request.Undo ? "Back on the list." : "Marked as fine.");
+            return Build(request.IncludeIgnored, request.Undo ? "Back on the list." : paths.Count > 1 ? $"Marked {paths.Count} files as fine." : "Marked as fine.");
         }
 
         public object Get(GetUpdate request) => UpdateStatus(null);

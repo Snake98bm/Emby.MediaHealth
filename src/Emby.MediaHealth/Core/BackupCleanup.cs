@@ -96,7 +96,11 @@ namespace Emby.MediaHealth.Core
             return Path.Combine(Path.GetDirectoryName(backupPath) ?? "", name.Substring(0, at));
         }
 
-        private static readonly string[] SubtitleExtensions = { ".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".smi", ".sup" };
+        // Also .nfo: MediaHealth backs up an unreadable .nfo it takes away, so that backup has no original by design.
+        private static readonly string[] SubtitleExtensions = { ".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".smi", ".sup", ".nfo" };
+
+        internal static bool IsSubtitle(string original) =>
+            SubtitleExtensions.Contains(Path.GetExtension(original), StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// Backup files under <paramref name="roots"/> that are on no list (<paramref name="listed"/> = every backup path
@@ -151,7 +155,7 @@ namespace Emby.MediaHealth.Core
                         if (names.Contains(Path.GetFileName(original))) originalBytes = new FileInfo(original).Length;
                     }
                     catch (Exception) { }
-                    var subtitle = SubtitleExtensions.Contains(Path.GetExtension(original), StringComparer.OrdinalIgnoreCase);
+                    var subtitle = IsSubtitle(original);
                     found.Add(new Orphan { Path = file, OriginalPath = original, Bytes = bytes, CanDelete = subtitle || originalBytes > 0 });
                 }
             }

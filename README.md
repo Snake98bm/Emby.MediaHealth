@@ -108,3 +108,10 @@ dotnet test -c Release
 
 The tests run real ffmpeg (on PATH, or `MEDIAHEALTH_FFMPEG_DIR`) on generated videos, including a Kranks-style file
 that is fixed and restored.
+
+## Logs tab and backup clean-up (0.2.12)
+
+- **Logs tab**: every check and fix run's log can be read on the page, newest first, with "Only warnings and errors", "Hide detail lines", Copy path and Download. "Keep run logs for (days)" is on this tab.
+- **Backups tab**: holds the backup settings, lists backups with the date first, and has "Look for backup files on no list". That finds `.mediahealth.bak` files next to videos that are on no restore list. Nothing is deleted until files are ticked and "Delete ticked files" is clicked. A backup whose video is missing or empty is never deleted there, and nothing is looked for or deleted while a fix is running.
+- **Problems tab**: each group has "Select all" and "Mark ticked as fine".
+- Tabs are in the order Problems, Settings, Updates, Backups, Logs.
