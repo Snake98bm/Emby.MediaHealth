@@ -82,7 +82,8 @@ namespace Emby.MediaHealth.Core
             (SarMismatch, "Pixel shape disagrees (can squish on Roku)", "Remux and set the pixel shape (h264_metadata or hevc_metadata bsf), no re-encode."),
             (SarOdd, "Pixels a hair off square (the picture itself is a normal shape)",
                 "This is about the shape of each pixel, not of the picture: the film is as wide as it should be. The file says its pixels are a tiny bit off square (19999:20000 and the like), which is never meant and can make some players, a Roku for one, stretch the picture. The fix sets the pixel shape to exactly 1:1 by remux, no re-encode."),
-            (DarOdd, "Unusual picture shape", "Check it plays the right shape. Fix the pixel shape by remux if not."),
+            (DarOdd, "Unusual picture shape",
+                "Check it plays the right shape. When the line says it is an old video-CD or DVD size, the copy lost its pixel shape and plays a little too narrow or too wide: replace it with a better copy, or mark it as fine. The plugin has no fix for this one, because only a person can see which shape is right."),
             (Looks3D, "A 3D copy that Emby doesn't know is 3D",
                 "In Emby use Edit metadata and set the 3D format, or add .3D.HTAB (top and bottom) or .3D.HSBS (side by side) to the file name. This note goes away once Emby knows. If it is not 3D, mark it as fine."),
             (YearMismatch, "Matched to a title from another year",
@@ -351,6 +352,42 @@ namespace Emby.MediaHealth.Core
                 ? string.Format(CultureInfo.InvariantCulture, "{0}x{1}, a {2:0.00}:1 picture", width, height, width * c.Value / height)
                 : "not changed by it";
 
+        /// <summary>
+        /// Video-CD, Super-VCD and DVD picture sizes were never meant to be shown with square pixels: the player
+        /// stretched them to 4:3 (or 16:9). A copy that kept such a size but lost the pixel shape (old AVIs mostly: Fun
+        /// and Fancy Free at 344x288 in the Dec 2026 check) plays too narrow or too wide. Says so, with how far off;
+        /// null for any other size, for a file that does carry a pixel shape, and when it is within 5% of 4:3 anyway.
+        /// </summary>
+        internal static string OldVideoSize(int width, int height, Ratio c)
+        {
+            if (!c.IsOne) return null;
+            var pal = height == 288 || height == 576;
+            var ntsc = height == 240 || height == 480;
+            if (!pal && !ntsc) return null;
+            var small = height == 288 || height == 240;
+            // Widths of the old formats; video-CD copies often lost a few columns at the edges (336, 344).
+            string what = small && width >= 320 && width <= 352 ? "video-CD"
+                : !small && width == 352 ? "half-size DVD"
+                : !small && width == 480 ? "Super-VCD"
+                : !small && width == 544 ? "DVD (544 wide)"
+                : !small && (width == 704 || width == 720) ? "DVD"
+                : null;
+            if (what == null) return null;
+            // 640x480 and the like are square-pixel sizes and are not in the list above.
+            var shown = (double)width / height;
+            const double meant = 4.0 / 3;
+            var off = shown / meant - 1;
+            // A DVD size may also be a widescreen film (16:9): then it plays even narrower than worked out here.
+            var wide = !small && (width == 704 || width == 720) ? " (or 16:9 for a widescreen film)" : "";
+            if (Math.Abs(off) < 0.05 && wide.Length == 0) return null;
+            var how = Math.Abs(off) < 0.05 ? "about right for 4:3, too narrow for 16:9"
+                : string.Format(CultureInfo.InvariantCulture, "about {0:0}% too {1}", Math.Abs(off) * 100, off < 0 ? "narrow" : "wide");
+            return string.Format(CultureInfo.InvariantCulture,
+                "{0}x{1} is an old {2} ({3}) size, made to be shown at 4:3{4} with pixels that are not square. This file says its pixels are square, so it likely plays {5}. " +
+                "The copy lost its pixel shape when it was made; a better copy is the real fix",
+                width, height, what, pal ? "PAL" : "NTSC", wide, how);
+        }
+
         /// <summary>One finding per file: the two values disagree, or they agree on a value a hair off square.</summary>
         public static IEnumerable<Issue> Judge(Ratio? container, Ratio? bitstream, int width, int height)
         {
@@ -375,9 +412,10 @@ namespace Emby.MediaHealth.Core
             if (width > 0 && height > 0)
             {
                 var dar = width * c.Value / height;
-                if (dar < 1.2 || dar > 2.8)
+                var old = OldVideoSize(width, height, c);
+                if (dar < 1.2 || dar > 2.8 || old != null)
                     yield return new Issue(Kinds.DarOdd, string.Format(CultureInfo.InvariantCulture,
-                        "picture shape {0:0.000} ({1}x{2}, pixel shape {3})", dar, width, height, c));
+                        "picture shape {0:0.000} ({1}x{2}, pixel shape {3})", dar, width, height, c) + (old == null ? "" : ". " + old));
             }
         }
     }
