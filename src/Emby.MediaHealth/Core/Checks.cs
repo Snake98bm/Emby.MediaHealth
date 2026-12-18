@@ -554,6 +554,20 @@ namespace Emby.MediaHealth.Core
             return new Issue(Kinds.TitleMismatch, $"folder \"{folder}\" but Emby has {names[0]}" + (matchedYear > 0 ? $" ({matchedYear})" : ""));
         }
 
+        /// <summary>
+        /// The same for a show whose folder carries no year ("Shows\The Middle" matched as Malcolm in the Middle,
+        /// Dec 2026): with no year to go by, the show's own folder name is held against Emby's names for the show.
+        /// </summary>
+        public static Issue JudgeShowTitle(string showFolder, int? matchedYear, params string[] matchedNames)
+        {
+            var folder = Path.GetFileName((showFolder ?? "").TrimEnd('\\', '/'));
+            if (string.IsNullOrEmpty(folder) || YearInName.IsMatch(folder)) return null;
+            var names = (matchedNames ?? new string[0]).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
+            if (Words(folder).Count == 0 || names.Count == 0) return null;
+            if (names.Any(n => SameTitle(folder, n))) return null;
+            return new Issue(Kinds.TitleMismatch, $"show folder \"{folder}\" but Emby has {names[0]}" + (matchedYear > 0 ? $" ({matchedYear})" : ""));
+        }
+
         public static IEnumerable<Issue> Size(long bytes, double durationSeconds, bool hasVideo, string path)
         {
             if (!hasVideo || durationSeconds <= 0) yield break;

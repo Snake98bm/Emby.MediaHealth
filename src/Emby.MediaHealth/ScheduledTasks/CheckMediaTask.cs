@@ -175,11 +175,22 @@ namespace Emby.MediaHealth.ScheduledTasks
             foreach (var item in items)
             {
                 if (ct.IsCancellationRequested) break;
-                if (!state.Results.TryGetValue(item.Path, out var had)) continue;
+                if (!state.Results.TryGetValue(item.Path, out var had))
+                {
+                    // Not read yet (a first pass takes days): what Emby says about it doesn't need the file, so a wrong
+                    // match is listed now. The record has no stamp, so the file still gets its full check.
+                    var early = FromEmby(item, showOf);
+                    if (early.Count == 0) continue;
+                    await Suggest(item, early, null, suggested, ct).ConfigureAwait(false);
+                    state.Results[item.Path] = new FileResult { Name = DisplayName(item), ItemId = item.Id.ToString("N"), Issues = early };
+                    var firstSeen = early.Where(i => !state.IsIgnored(item.Path, i.Kind)).ToList();
+                    if (firstSeen.Count > 0) newlyFound.Add((item.Path, RunNotice.What(firstSeen)));
+                    continue;
+                }
                 var before = had.Issues.Where(i => EmbySide.Contains(i.Kind)).Select(i => i.Kind).ToList();
                 var old = had.Issues.Where(i => EmbySide.Contains(i.Kind)).ToList();
                 had.Issues.RemoveAll(i => EmbySide.Contains(i.Kind));
-                var now = FromEmby(item);
+                var now = FromEmby(item, showOf);
                 await Suggest(item, now, old, suggested, ct).ConfigureAwait(false);
                 had.Issues.AddRange(now);
                 had.Name = DisplayName(item);
@@ -316,7 +327,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                 // A copy or a moved file: the same name and size as a file on record, but other contents.
                 var copy = cfg.KeepChecksums ? CopyCheck.Judge(item.Path, r, state.Results, state.Departed) : null;
                 if (copy != null) r.Issues.Insert(0, copy);
-                var fromEmby = FromEmby(item);
+                var fromEmby = FromEmby(item, showOf);
                 state.Results.TryGetValue(item.Path, out var hadBefore);
                 await Suggest(item, fromEmby, hadBefore?.Issues, suggested, ct).ConfigureAwait(false);
                 r.Issues.AddRange(fromEmby);
@@ -436,7 +447,11 @@ namespace Emby.MediaHealth.ScheduledTasks
                 var folderYear = Metadata.FolderYear(item.Path).Year;
                 var ids = target.ProviderIds?.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
                 var names = new[] { target.Name, target.OriginalTitle };
-                foreach (var name in MatchSuggestion.SearchNames(item.Path, isEpisode))
+                var searchFor = MatchSuggestion.SearchNames(item.Path, isEpisode);
+                // A show folder with no year in its name: the folder's own name is what to look for.
+                if (searchFor.Count == 0 && target is Series show && !string.IsNullOrEmpty(show.Path))
+                    searchFor.Add(Path.GetFileName(show.Path.TrimEnd('\\', '/')));
+                foreach (var name in searchFor.Where(n => !string.IsNullOrWhiteSpace(n)))
                 {
                     var results = target is Series series ? await Search<Series, SeriesInfo>(series.GetLookupInfo(_library.GetLibraryOptions(series)), name, folderYear, ct).ConfigureAwait(false)
                         : target is MediaBrowser.Controller.Entities.Movies.Movie movie ? await Search<MediaBrowser.Controller.Entities.Movies.Movie, MovieInfo>(movie.GetLookupInfo(_library.GetLibraryOptions(movie)), name, folderYear, ct).ConfigureAwait(false)
@@ -474,14 +489,20 @@ namespace Emby.MediaHealth.ScheduledTasks
             }).ToList();
         }
 
-        private static List<Issue> FromEmby(BaseItem item)
+        /// <param name="showOf">A show's first episode → the show's folder: a show's wrong match is listed once, there.</param>
+        private static List<Issue> FromEmby(BaseItem item, Dictionary<string, string> showOf)
         {
             var found = new List<Issue>();
             var (matchedName, matchedYear) = Matched(item);
-            var year = Metadata.Judge(item.Path, matchedName, matchedYear);
+            string showFolder = null;
+            var showLevel = !(item is Episode) || showOf == null || showOf.TryGetValue(item.Path, out showFolder);
+            var year = showLevel ? Metadata.Judge(item.Path, matchedName, matchedYear) : null;
             if (year != null) found.Add(year);
             // A wrong year already says "wrong match": the title is only looked at when the year fits.
-            var title = year != null ? null : Metadata.JudgeTitle(item.Path, matchedYear, MatchedNames(item));
+            var title = year != null || !showLevel ? null : Metadata.JudgeTitle(item.Path, matchedYear, MatchedNames(item));
+            // A show folder with no year in its name: its title alone is held against Emby's.
+            if (title == null && year == null && showFolder != null && Metadata.FolderYear(item.Path).Year == null)
+                title = Metadata.JudgeShowTitle(showFolder, matchedYear, MatchedNames(item));
             if (title != null) found.Add(title);
             if (item is Episode episode)
                 found.AddRange(Episodes.Judge(item.Path, episode.ParentIndexNumber, episode.IndexNumber, episode.IndexNumberEnd));

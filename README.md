@@ -123,3 +123,9 @@ that is fixed and restored.
 - **Copy differs from the original**: see the checks table. A moved file is compared with the checksum it had at its old path (kept 180 days).
 - **Estimated finish**: the status line says about how long the running check still needs, and the "Now" line says when a pixel-shape or trim fix should finish.
 - A file matched to its own name (Orientation Day.avi in a folder named for the set) is no longer listed as a title mismatch.
+
+## 0.2.14
+
+- A show whose folder has no year in its name ("Shows\The Middle" matched as Malcolm in the Middle) is now held against Emby's title for the show, and gets a suggested match.
+- A show's wrong match is listed once, on the show's first episode, not on every episode.
+- Wrong matches and episode numbering problems are listed at the start of a run for every file Emby has, also for files the check has not read yet.

@@ -556,7 +556,8 @@ namespace Emby.MediaHealth
                 Running = running || IsRunning<FixMediaTask>() || FixMediaTask.Now != null,
                 FixStatus = FixMediaTask.LastResult,
                 FixNow = FixMediaTask.Now,
-                Checked = state.Results.Count,
+                // A record without a check time is a wrong match listed before the file itself was read.
+                Checked = state.Results.Count(kv => kv.Value.CheckedUtc != default(DateTime)),
                 WithProblems = state.Results.Count(kv => kv.Value.Issues.Any(i => !state.IsIgnored(kv.Key, i.Kind))),
                 Groups = groups,
                 Backups = state.Backups.OrderByDescending(b => b.CreatedUtc).Select(b => new BackupDto

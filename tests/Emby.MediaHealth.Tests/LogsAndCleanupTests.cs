@@ -192,4 +192,18 @@ public class LogsAndCleanupTests
         }
         Assert.Null(Schedule.Of(new[] { daily[0], weekly[0] }));
     }
+
+    [Fact]
+    public void A_show_folder_without_a_year_is_held_against_Embys_title()
+    {
+        var folder = Path.Combine("nas", "Shows", "The Middle");
+        var issue = Metadata.JudgeShowTitle(folder, 2000, "Malcolm in the Middle", null, "Malcolm in the Middle");
+        Assert.Equal(Kinds.TitleMismatch, issue.Kind);
+        Assert.Contains("Malcolm in the Middle (2000)", issue.Detail);
+        Assert.Null(Metadata.JudgeShowTitle(folder, 2009, "The Middle"));
+        Assert.Null(Metadata.JudgeShowTitle(folder + Path.DirectorySeparatorChar, 2009, "Middle, The"));
+        Assert.Null(Metadata.JudgeShowTitle(Path.Combine("nas", "Shows", "Star Trek"), 1966, "Star Trek: The Original Series"));
+        Assert.Null(Metadata.JudgeShowTitle(Path.Combine("nas", "Shows", "The Middle (2009)"), 2000, "Malcolm in the Middle"));   // the year check's job
+        Assert.Null(Metadata.JudgeShowTitle(folder, 2009));
+    }
 }
