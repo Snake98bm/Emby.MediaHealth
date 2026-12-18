@@ -142,7 +142,7 @@ namespace Emby.MediaHealth
         public static List<string> ListFiles(string directory)
         {
             if (!Directory.Exists(directory)) return new List<string>();
-            return new DirectoryInfo(directory).GetFiles("subremover-*.txt")
+            return new DirectoryInfo(directory).GetFiles(Plugin.RunLogPrefix + "-*.txt")
                 .OrderByDescending(f => f.LastWriteTimeUtc)
                 .Select(f => f.Name)
                 .ToList();
@@ -154,7 +154,7 @@ namespace Emby.MediaHealth
         /// </summary>
         public static string ReadForDisplay(string directory, string fileName, int maxChars = 200_000)
         {
-            if (string.IsNullOrEmpty(fileName) || !ListFiles(directory).Contains(fileName)) return "No run log yet. Click Run now to create one.";
+            if (string.IsNullOrEmpty(fileName) || !ListFiles(directory).Contains(fileName)) return "No run log yet. Click Check now to create one.";
 
             return CutForDisplay(ReadAll(directory, fileName), maxChars);
         }
@@ -164,7 +164,40 @@ namespace Emby.MediaHealth
         {
             return text.Length <= maxChars
                 ? text
-                : "… (start of the log cut off; open it in a new window for all of it)" + Environment.NewLine + text.Substring(text.Length - maxChars);
+                : "… (start of the log cut off; use Download for all of it)" + Environment.NewLine + text.Substring(text.Length - maxChars);
+        }
+
+        /// <summary>
+        /// The log's entries the Logs tab asked for. An entry is a dated line and the undated lines under it.
+        /// <paramref name="problemsOnly"/> keeps warnings and errors; <paramref name="hideDetails"/> drops Debug entries.
+        /// </summary>
+        public static string Filter(string text, bool problemsOnly, bool hideDetails, out int problems)
+        {
+            problems = 0;
+            var result = new StringBuilder();
+            var keep = true;
+            foreach (var raw in (text ?? "").Split('\n'))
+            {
+                var line = raw.TrimEnd('\r');
+                var severity = SeverityOf(line);
+                if (severity != null)
+                {
+                    var problem = severity == "Warn" || severity == "Error" || severity == "Fatal";
+                    if (problem) problems++;
+                    keep = (!problemsOnly || problem) && !(hideDetails && severity == "Debug");
+                }
+                if (keep && (line.Length > 0 || severity != null)) result.AppendLine(line);
+            }
+            return result.ToString();
+        }
+
+        /// <summary>"2026-12-18 09:13:02.123 Warn  text" gives "Warn"; a line that doesn't start an entry gives null.</summary>
+        internal static string SeverityOf(string line)
+        {
+            if (line.Length < 25 || line[4] != '-' || line[10] != ' ' || line[23] != ' '
+                || !DateTime.TryParseExact(line.Substring(0, 23), "yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)) return null;
+            var end = line.IndexOf(' ', 24);
+            return end < 0 ? line.Substring(24) : line.Substring(24, end - 24);
         }
 
         /// <summary>The whole log, also while a run is still writing to it.</summary>

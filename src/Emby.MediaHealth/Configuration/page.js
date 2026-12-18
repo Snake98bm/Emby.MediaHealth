@@ -92,8 +92,9 @@ define(['loading'], function (loading) {
                 var ticked = ticks[g.Kind] || {};
                 var fixable = g.Items.some(function (f) { return f.CanFix; });
                 var rows = g.Items.map(function (f) {
-                    var tick = f.CanFix ? h('input', { type: 'checkbox', 'data-path': f.Path }) : null;
-                    if (tick && ticked[f.Path]) tick.checked = true;
+                    // Every row can be ticked (for Mark ticked as fine); only the ones with data-fix go to a fix.
+                    var tick = h('input', { type: 'checkbox', 'data-path': f.Path, 'data-fix': f.CanFix ? '1' : null });
+                    if (ticked[f.Path]) tick.checked = true;
                     var ignore = h('button', { type: 'button', class: 'mh-btn mh-small', text: f.Ignored ? 'Put back' : 'Mark as fine', onclick: function () {
                         post('MediaHealth/Ignore', { Path: f.Path, Kind: g.Kind, Undo: f.Ignored, IncludeIgnored: el('mhShowIgnored').checked }).then(draw);
                     } });
@@ -161,7 +162,7 @@ define(['loading'], function (loading) {
                 });
                 var table = h('table', {}, rows);
                 function send(action) {
-                    var paths = Array.prototype.map.call(table.querySelectorAll('input[data-path]:checked'), function (c) { return c.getAttribute('data-path'); });
+                    var paths = Array.prototype.map.call(table.querySelectorAll('input[data-fix]:checked'), function (c) { return c.getAttribute('data-path'); });
                     if (!paths.length) return;
                     post('MediaHealth/Fix', { Paths: paths.join('\n'), Kind: g.Kind, Action: action }).then(function (r) {
                         Array.prototype.forEach.call(table.querySelectorAll('input[data-path]:checked'), function (c) { c.checked = false; });
@@ -171,10 +172,25 @@ define(['loading'], function (loading) {
                 var fixButton = h('button', { type: 'button', class: 'mh-btn mh-primary', text: g.FixLabel || 'Fix ticked files', onclick: function () { send(''); } });
                 var matchButton = g.MatchNote ? h('button', { type: 'button', class: 'mh-btn mh-primary', text: 'Re-match ticked files to the suggested match', onclick: function () { send('match'); } }) : null;
                 // Nothing ticked, nothing to press.
+                var fineButton = h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Mark ticked as fine', onclick: function () {
+                    var paths = Array.prototype.map.call(table.querySelectorAll('input[data-path]:checked'), function (c) { return c.getAttribute('data-path'); });
+                    if (!paths.length) return;
+                    post('MediaHealth/Ignore', { Paths: paths.join('\n'), Kind: g.Kind, IncludeIgnored: el('mhShowIgnored').checked }).then(function (r) {
+                        Array.prototype.forEach.call(table.querySelectorAll('input[data-path]:checked'), function (c) { c.checked = false; });
+                        draw(r);
+                    });
+                } });
+                var allTick = h('input', { type: 'checkbox', onchange: function () {
+                    Array.prototype.forEach.call(table.querySelectorAll('input[data-path]'), function (c) { c.checked = allTick.checked; });
+                    enable();
+                } });
                 function enable() {
-                    var any = !!table.querySelector('input[data-path]:checked');
+                    var any = !!table.querySelector('input[data-fix]:checked');
                     fixButton.disabled = !any;
                     if (matchButton) matchButton.disabled = !any;
+                    var all = table.querySelectorAll('input[data-path]').length, on = table.querySelectorAll('input[data-path]:checked').length;
+                    fineButton.disabled = !on;
+                    allTick.checked = on > 0 && on === all;
                 }
                 table.addEventListener('change', enable);
                 enable();
@@ -187,7 +203,9 @@ define(['loading'], function (loading) {
                 box.appendChild(h('details', { class: 'mh-group', 'data-kind': g.Kind, open: open }, [
                     h('summary', { text: g.Title + ' (' + g.Items.length + ')' }),
                     h('div', { class: 'mh-fix', text: 'Suggested fix: ' + g.Fix }),
-                    buttons, listBox
+                    buttons,
+                    h('div', { class: 'mh-buttons', style: 'padding:0 1em' }, [h('label', { class: 'mh-check', style: 'margin:0' }, [allTick, ' Select all']), fineButton]),
+                    listBox
                 ]));
                 // A long list scrolls in its own box, and stays where it was scrolled to when the page draws again.
                 if (scrolls[g.Kind]) listBox.scrollTop = scrolls[g.Kind];
@@ -203,9 +221,13 @@ define(['loading'], function (loading) {
             if (!backups.length) { box.appendChild(h('p', { text: 'No backups.' })); return; }
             var list = h('div', { class: 'mh-scroll' }, [h('table', {}, backups.map(function (b) {
                 return h('tr', {}, [
-                    h('td', {}, [h('div', { text: b.OriginalPath }), h('div', { class: 'mh-path', text: b.BackupPath })]),
-                    h('td', { text: b.Created }),
-                    h('td', { text: b.Changes }),
+                    h('td', { style: 'white-space:nowrap', text: b.Created }),
+                    h('td', {}, [
+                        h('div', { style: 'font-weight:600', text: String(b.OriginalPath || '').split(/[\\/]/).pop() }),
+                        h('div', { text: b.Changes }),
+                        h('div', { class: 'mh-path', text: b.OriginalPath }),
+                        h('div', { class: 'mh-path', text: 'Backup: ' + b.BackupPath })
+                    ]),
                     h('td', {}, [h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Restore', onclick: function () {
                         post('MediaHealth/Restore', { Backups: b.BackupPath }).then(draw);
                     } })])
@@ -235,6 +257,76 @@ define(['loading'], function (loading) {
             if (u.ReleaseUrl) notes.setAttribute('href', u.ReleaseUrl);
             clearTimeout(updateTimer);
             if (u.Running) updateTimer = setTimeout(loadUpdate, 4000);
+        }
+
+        var cleanTimer = null, cleanTicks = {};
+        function cleanTicked() { return Array.prototype.map.call(view.querySelectorAll('#mhCleanList input:checked'), function (i) { return i.getAttribute('data-path'); }); }
+        function drawClean(r) {
+            el('mhCleanText').textContent = r.Text || '';
+            el('mhCleanLook').disabled = !!r.Running;
+            var box = el('mhCleanList');
+            view.querySelectorAll('#mhCleanList input').forEach(function (i) { cleanTicks[i.getAttribute('data-path')] = i.checked; });
+            box.innerHTML = '';
+            if (r.Files && r.Files.length) {
+                var all = h('label', { class: 'mh-check' }, [h('input', { type: 'checkbox', onchange: function (e) {
+                    view.querySelectorAll('#mhCleanList input[data-path]').forEach(function (i) { i.checked = e.target.checked; });
+                    el('mhCleanDelete').disabled = !cleanTicked().length;
+                } }), ' Tick all that can be deleted']);
+                box.appendChild(all);
+                box.appendChild(h('div', { class: 'mh-scroll' }, [h('table', {}, r.Files.map(function (f) {
+                    return h('tr', {}, [
+                        h('td', {}, [f.CanDelete ? h('input', { type: 'checkbox', 'data-path': f.Path, checked: !!cleanTicks[f.Path], onchange: function () { el('mhCleanDelete').disabled = !cleanTicked().length; } }) : null]),
+                        h('td', {}, [
+                            h('div', { style: 'font-weight:600', text: String(f.OriginalPath || f.Path).split(/[\\/]/).pop() }),
+                            f.CanDelete ? null : h('div', { text: 'Kept: its video is missing or empty, so this may be the only copy.' }),
+                            h('div', { class: 'mh-path', text: f.Path })
+                        ]),
+                        h('td', { style: 'white-space:nowrap', text: f.Size })
+                    ]);
+                }))]));
+            }
+            el('mhCleanDelete').disabled = !!r.Running || !cleanTicked().length;
+            clearTimeout(cleanTimer);
+            if (r.Running) cleanTimer = setTimeout(loadClean, 2000);
+        }
+        function loadClean() { return getJson('MediaHealth/CleanBackups').then(drawClean, function () { }); }
+
+        var logPath = '';
+        function logQuery(whole) {
+            return { Name: el('mhLogPick').value || '', Problems: el('mhLogShow').value === 'problems', HideDetails: el('mhLogHideDetails').checked, Whole: !!whole };
+        }
+        function logLabel(name) {
+            var m = /^MediaHealth-([a-z]+-)?(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/.exec(name);
+            return m ? m[2] + '-' + m[3] + '-' + m[4] + ' ' + m[5] + ':' + m[6] + '  ' + (m[1] ? m[1].slice(0, -1) : 'check') : name;
+        }
+        function loadLog() {
+            return getJson('MediaHealth/LogView', logQuery(false)).then(function (r) {
+                var pick = el('mhLogPick');
+                pick.innerHTML = '';
+                (r.Logs || []).forEach(function (n) {
+                    var o = document.createElement('option');
+                    o.value = n; o.textContent = logLabel(n); o.selected = n === r.Name;
+                    pick.appendChild(o);
+                });
+                logPath = r.Path || '';
+                el('mhLogPath').textContent = logPath;
+                var box = el('mhLogText');
+                box.value = r.Text || '';
+                box.scrollTop = box.scrollHeight;
+                el('mhLogNote').textContent = r.Name ? (r.ProblemCount ? r.ProblemCount + (r.ProblemCount === 1 ? ' warning or error' : ' warnings or errors') + ' in this log.' : 'No warnings or errors in this log.') : '';
+                el('mhLogCopyPath').disabled = el('mhLogDownload').disabled = !r.Name;
+            }, function () { el('mhLogText').value = 'Could not load the log.'; });
+        }
+        function downloadLog() {
+            var name = el('mhLogPick').value;
+            if (!name) return;
+            getJson('MediaHealth/LogView', logQuery(true)).then(function (r) {
+                var url = URL.createObjectURL(new Blob([r.Text || ''], { type: 'text/plain' }));
+                var a = document.createElement('a');
+                a.href = url; a.download = r.Name || name;
+                document.body.appendChild(a); a.click(); a.remove();
+                setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+            }, function () { el('mhLogNote').textContent = 'Could not download the log.'; });
         }
 
         function loadUpdate() {
@@ -279,9 +371,22 @@ define(['loading'], function (loading) {
             t.addEventListener('click', function () {
                 view.querySelectorAll('.mh-tab').forEach(function (x) { x.setAttribute('aria-selected', x === t ? 'true' : 'false'); });
                 view.querySelectorAll('.mh-panel').forEach(function (p) { p.classList.toggle('mh-active', p.getAttribute('data-panel') === t.getAttribute('data-tab')); });
+                if (t.getAttribute('data-tab') === 'logs') loadLog();
+                if (t.getAttribute('data-tab') === 'backups') loadClean();
             });
         });
         view.querySelector('[name=BackupMode]').addEventListener('change', showBackupFields);
+        ['mhLogPick', 'mhLogShow', 'mhLogHideDetails'].forEach(function (id) { el(id).addEventListener('change', loadLog); });
+        el('mhLogReload').addEventListener('click', loadLog);
+        el('mhCleanLook').addEventListener('click', function () { cleanTicks = {}; post('MediaHealth/CleanBackups', {}).then(drawClean); });
+        el('mhCleanDelete').addEventListener('click', function () {
+            var paths = cleanTicked();
+            if (paths.length) post('MediaHealth/CleanBackups', { Paths: paths.join('\n'), Confirm: 'delete' }).then(drawClean);
+        });
+        el('mhLogDownload').addEventListener('click', downloadLog);
+        el('mhLogCopyPath').addEventListener('click', function () {
+            if (logPath) copyText(logPath).then(function () { el('mhLogNote').textContent = 'Copied. The file is on the Emby server.'; }, function () { el('mhLogNote').textContent = logPath; });
+        });
         el('mhRun').addEventListener('click', function () { post('MediaHealth/Run', {}).then(draw); });
         el('mhStop').addEventListener('click', function () {
             el('mhStop').disabled = true;
