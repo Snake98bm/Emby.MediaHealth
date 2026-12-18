@@ -51,6 +51,26 @@ namespace Emby.MediaHealth
         public string Kind { get; set; }
     }
 
+    [Route("/MediaHealth/Schedule", "GET", Summary = "When the check starts", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class GetSchedule : IReturn<ScheduleDto>
+    {
+    }
+
+    [Route("/MediaHealth/Schedule", "POST", Summary = "Sets the check's start times from the saved RunEvery and RunAtHour settings", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class SetSchedule : IReturn<ScheduleDto>
+    {
+    }
+
+    public class ScheduleDto
+    {
+        /// <summary>Daily, Weekly, Monthly, or empty when the start times were set by hand in Emby.</summary>
+        public string RunEvery { get; set; }
+        public int RunAtHour { get; set; }
+        public string Text { get; set; }
+    }
+
     [Route("/MediaHealth/CleanBackups", "GET", Summary = "How the look for backup files on no list is going", IsHidden = true)]
     [Authenticated(Roles = "Admin")]
     public class GetCleanBackups : IReturn<CleanBackupsDto>
@@ -259,6 +279,25 @@ namespace Emby.MediaHealth
             Text = v.Text,
             Files = v.Files?.Select(f => new CleanFileDto { Path = f.Path, OriginalPath = f.OriginalPath, Size = BackupCleanup.Size(f.Bytes), CanDelete = f.CanDelete }).ToList()
         };
+
+        private ScheduleDto ScheduleNow()
+        {
+            var worker = _tasks.ScheduledTasks.FirstOrDefault(w => w.ScheduledTask is CheckMediaTask);
+            var triggers = worker?.Triggers;
+            var hour = triggers != null && triggers.Length == 1 && triggers[0].TimeOfDayTicks.HasValue
+                ? (int)TimeSpan.FromTicks(triggers[0].TimeOfDayTicks.Value).TotalHours : Plugin.Configuration.RunAtHour;
+            return new ScheduleDto { RunEvery = Schedule.Of(triggers) ?? "", RunAtHour = hour, Text = Schedule.Describe(triggers) };
+        }
+
+        public object Get(GetSchedule request) => ScheduleNow();
+
+        public object Post(SetSchedule request)
+        {
+            var cfg = Plugin.Configuration;
+            var worker = _tasks.ScheduledTasks.FirstOrDefault(w => w.ScheduledTask is CheckMediaTask);
+            if (worker != null && !string.IsNullOrEmpty(cfg.RunEvery)) worker.Triggers = Schedule.Triggers(cfg.RunEvery, cfg.RunAtHour);
+            return ScheduleNow();
+        }
 
         public object Get(GetCleanBackups request) => Clean(Cleanup.Current());
 
@@ -474,6 +513,7 @@ namespace Emby.MediaHealth
             var worker = _tasks.ScheduledTasks.FirstOrDefault(w => w.ScheduledTask is CheckMediaTask);
             var status = running
                 ? "Running" + (worker?.CurrentProgress != null ? $" – {Math.Round(worker.CurrentProgress.Value)}% done" : "")
+                  + (CheckMediaTask.Left != null ? $", {CheckMediaTask.Left}." : "")
                 : CheckMediaTask.LastResult ?? (state.LastRun != null
                     ? $"Last run {state.LastRun.FinishedUtc.ToLocalTime():d MMM HH:mm}: checked {state.LastRun.Checked}, {state.LastRun.WithProblems} with problems" +
                       (state.LastRun.Left > 0 ? $", {state.LastRun.Left} still to check" : "") + "."

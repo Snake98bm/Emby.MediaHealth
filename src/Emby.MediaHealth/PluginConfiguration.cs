@@ -13,6 +13,16 @@ namespace Emby.MediaHealth
         /// <summary>A run stops after this long and the next run carries on (0 = no limit: the monthly run goes until done).</summary>
         public int MaxMinutesPerRun { get; set; } = 0;
 
+        /// <summary>
+        /// How often the check starts: "Daily", "Weekly" (Sundays) or "Monthly" (every 30 days). A run only reads new
+        /// and changed files and the ones due for their re-check, so a daily run is short once the first pass is done.
+        /// Empty: the schedule was never set from the page, and Emby's own trigger stands.
+        /// </summary>
+        public string RunEvery { get; set; } = "";
+
+        /// <summary>The hour (0-23) a daily or weekly check starts.</summary>
+        public int RunAtHour { get; set; } = 2;
+
         /// <summary>Start no new file while anyone is playing something.</summary>
         public bool PauseWhilePlaying { get; set; } = true;
 

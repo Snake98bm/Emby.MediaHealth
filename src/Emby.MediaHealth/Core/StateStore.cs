@@ -80,6 +80,9 @@ namespace Emby.MediaHealth.Core
 
         public List<BackupEntry> Backups { get; set; } = new List<BackupEntry>();
 
+        /// <summary>Checksums of files Emby no longer lists at their old path, for the copy check of a moved file.</summary>
+        public List<DepartedFile> Departed { get; set; } = new List<DepartedFile>();
+
         /// <summary>Videos put back by a restore: never fixed again automatically.</summary>
         public List<string> Restored { get; set; } = new List<string>();
 

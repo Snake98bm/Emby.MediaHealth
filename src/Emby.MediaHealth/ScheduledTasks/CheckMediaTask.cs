@@ -53,11 +53,16 @@ namespace Emby.MediaHealth.ScheduledTasks
         public string Description => "Checks movie and TV files for damage, wrong pixel shape and wrong matches. Results under Plugins → MediaHealth.";
         public string Category => "MediaHealth";
 
-        public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => new[]
+        // Monthly unless the page's "Start the check" setting says otherwise. Emby only asks for these while it has no
+        // triggers of its own saved for the task; a change on the page is applied by POST /MediaHealth/Schedule.
+        public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
         {
-            // Monthly, not every night: a full check reads every file. Emby has no monthly trigger, so every 30 days.
-            new TaskTriggerInfo { Type = TaskTriggerInfo.TriggerInterval, IntervalTicks = TimeSpan.FromDays(30).Ticks }
-        };
+            var cfg = Plugin.Instance?.Configuration;
+            return Schedule.Triggers(cfg?.RunEvery, cfg?.RunAtHour ?? 2);
+        }
+
+        /// <summary>What is left of the running check ("about 2 days 3 h left…"), for the page; null when not known.</summary>
+        internal static volatile string Left;
 
         /// <summary>Last run's one-line result, for the page.</summary>
         internal static string LastResult { get; private set; }
@@ -117,7 +122,14 @@ namespace Emby.MediaHealth.ScheduledTasks
             var items = FindItems(cfg);
             var inLibrary = new HashSet<string>(items.Select(i => i.Path), StringComparer.OrdinalIgnoreCase);
             // Forget files Emby no longer lists (deleted or renamed), so the page shows only what is there.
-            foreach (var gone in state.Results.Keys.Where(p => !inLibrary.Contains(p)).ToList()) state.Results.Remove(gone);
+            // A moved file's checksum is kept for a while, so the file can be compared with it at its new path.
+            if (state.Departed == null) state.Departed = new List<DepartedFile>();
+            foreach (var gone in state.Results.Keys.Where(p => !inLibrary.Contains(p)).ToList())
+            {
+                CopyCheck.NoteGone(state, gone, state.Results[gone], DateTime.UtcNow);
+                state.Results.Remove(gone);
+            }
+            CopyCheck.Prune(state, DateTime.UtcNow);
 
             // A 3D note is done with once Emby has been told the file is 3D: no need to wait for the file's next check.
             foreach (var known in items.Where(Is3DInEmby))
@@ -210,8 +222,21 @@ namespace Emby.MediaHealth.ScheduledTasks
             var renames = new List<YearFixer.Renamed>();
             plugin.WorkQueued = () => { try { _file?.Cancel(); } catch (ObjectDisposedException) { } };
 
+            // For the estimate: sizes as Emby has them (no extra reads of the share).
+            var sizes = due.Select(i => { try { return Math.Max(0, i.Size); } catch (Exception) { return 0L; } }).ToList();
+            var allBytes = sizes.Sum();
+            long doneBytes = 0;
+            var counted = 0;
+            Left = null;
+
             for (var n = 0; n < due.Count; n++)
             {
+                if (n > counted)
+                {
+                    // A file given up for a fix comes round again: each is counted once.
+                    while (counted < n) doneBytes += sizes[counted++];
+                    Left = Eta.Left(started.Elapsed, doneBytes, allBytes - doneBytes, n, due.Count - n, DateTime.Now);
+                }
                 if (ct.IsCancellationRequested) { summary.Stopped = true; summary.StopReason = "stopped"; break; }
                 await DoQueued(plugin, state, renames, log, ct).ConfigureAwait(false);
                 if (cfg.MaxMinutesPerRun > 0 && started.Elapsed > TimeSpan.FromMinutes(cfg.MaxMinutesPerRun))
@@ -288,6 +313,9 @@ namespace Emby.MediaHealth.ScheduledTasks
                 r.ItemId = item.Id.ToString("N");
                 // Emby knows it is 3D (from the file name or the metadata editor): its odd shape is as it should be.
                 if (Is3DInEmby(item)) r.Issues.RemoveAll(i => i.Kind == Kinds.Looks3D || i.Kind == Kinds.DarOdd);
+                // A copy or a moved file: the same name and size as a file on record, but other contents.
+                var copy = cfg.KeepChecksums ? CopyCheck.Judge(item.Path, r, state.Results, state.Departed) : null;
+                if (copy != null) r.Issues.Insert(0, copy);
                 var fromEmby = FromEmby(item);
                 state.Results.TryGetValue(item.Path, out var hadBefore);
                 await Suggest(item, fromEmby, hadBefore?.Issues, suggested, ct).ConfigureAwait(false);
@@ -352,6 +380,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             summary.FinishedUtc = DateTime.UtcNow;
             state.LastRun = summary;
             Save(plugin, state);
+            Left = null;
             LastResult = $"{(summary.Stopped ? "Stopped" : "Finished")} {DateTime.Now:d MMM HH:mm}: checked {summary.Checked}, {summary.WithProblems} with problems"
                          + (summary.Fixed + summary.FixFailed > 0 ? $", fixed {summary.Fixed}, not fixed {summary.FixFailed}" : "")
                          + (summary.Left > 0 ? $", {summary.Left} still to check" : "")
