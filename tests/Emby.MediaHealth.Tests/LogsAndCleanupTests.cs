@@ -205,5 +205,12 @@ public class LogsAndCleanupTests
         Assert.Null(Metadata.JudgeShowTitle(Path.Combine("nas", "Shows", "Star Trek"), 1966, "Star Trek: The Original Series"));
         Assert.Null(Metadata.JudgeShowTitle(Path.Combine("nas", "Shows", "The Middle (2009)"), 2000, "Malcolm in the Middle"));   // the year check's job
         Assert.Null(Metadata.JudgeShowTitle(folder, 2009));
+        // The same answers as SubTools' ShowMatch.
+        string Shows(string name) => Path.Combine("nas", "Shows", name);
+        Assert.Null(Metadata.JudgeShowTitle(Shows("Agents of S.H.I.E.L.D"), 2013, "Marvel's Agents of S.H.I.E.L.D."));
+        Assert.NotNull(Metadata.JudgeShowTitle(Shows("Goofy"), 1921, "Disney Animated Shorts"));
+        Assert.NotNull(Metadata.JudgeShowTitle(Shows("Star Trek Voyager"), 2017, "Star Trek: Discovery"));
+        Assert.NotNull(Metadata.JudgeShowTitle(Shows("Heroes"), 2015, "Heroes Reborn"));
+        Assert.Null(Metadata.JudgeShowTitle(Shows("Heroes"), 2015, "Heroes Reborn", "Heroes"));
     }
 }
