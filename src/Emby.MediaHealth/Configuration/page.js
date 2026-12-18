@@ -241,11 +241,19 @@ define(['loading'], function (loading) {
             return getJson('MediaHealth/Update').then(drawUpdate, function () { el('mhUpdate').textContent = 'Could not load the update status.'; });
         }
 
+        // The backup folder is only asked for when backups go to one; with no backups there is nothing to keep either.
+        function showBackupFields() {
+            var mode = view.querySelector('[name=BackupMode]').value;
+            el('mhBackupFolderField').style.display = mode === 'BackupFolder' ? '' : 'none';
+            el('mhKeepBackupsField').style.display = mode === 'None' ? 'none' : '';
+        }
+
         function loadSettings() {
             api().getPluginConfiguration(pluginId).then(function (c) {
                 var f = el('mhSettings');
                 bools.forEach(function (k) { view.querySelector('[name=' + k + ']').checked = !!c[k]; });
                 ints.concat(texts).forEach(function (k) { view.querySelector('[name=' + k + ']').value = c[k] == null ? '' : c[k]; });
+                showBackupFields();
             });
         }
 
@@ -273,6 +281,7 @@ define(['loading'], function (loading) {
                 view.querySelectorAll('.mh-panel').forEach(function (p) { p.classList.toggle('mh-active', p.getAttribute('data-panel') === t.getAttribute('data-tab')); });
             });
         });
+        view.querySelector('[name=BackupMode]').addEventListener('change', showBackupFields);
         el('mhRun').addEventListener('click', function () { post('MediaHealth/Run', {}).then(draw); });
         el('mhStop').addEventListener('click', function () {
             el('mhStop').disabled = true;

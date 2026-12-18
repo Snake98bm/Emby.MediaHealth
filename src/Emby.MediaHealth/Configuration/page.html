@@ -103,8 +103,8 @@
           <div class="mh-field"><label>Counts as silent at or below (dB)</label><input type="number" max="0" name="SilentBelowDb"><div class="mh-help">The loudest sample after the picture ends, over every audio track. -50 is quieter than room noise; digital silence is about -91. Closer to 0 trims more.</div></div>
           <div class="mh-field"><label>Backups</label>
             <select name="BackupMode"><option value="NextToOriginal">Next to the original (.mediahealth.bak)</option><option value="BackupFolder">In a backup folder</option><option value="None">No backup</option></select></div>
-          <div class="mh-field"><label>Backup folder</label><input type="text" name="BackupFolder"></div>
-          <div class="mh-field"><label>Keep backups for (days)</label><input type="number" min="0" name="KeepBackupDays"><div class="mh-help">0 means keep them until deleted by hand.</div></div>
+          <div class="mh-field" id="mhBackupFolderField"><label>Backup folder</label><input type="text" name="BackupFolder"><div class="mh-help">Backups are copied here, in folders named like the original's path.</div></div>
+          <div class="mh-field" id="mhKeepBackupsField"><label>Keep backups for (days)</label><input type="number" min="0" name="KeepBackupDays"><div class="mh-help">0 means keep them until deleted by hand.</div></div>
           <div class="mh-field"><label>Keep run logs for (days)</label><input type="number" min="1" name="KeepLogDays"></div>
           <button is="emby-button" type="submit" class="mh-btn mh-primary">Save</button> <span class="mhSavedNote"></span>
         </form>
