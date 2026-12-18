@@ -15,6 +15,15 @@ namespace Emby.MediaHealth.Core
         public string Kind { get; set; }
         public string Detail { get; set; }
 
+        /// <summary>
+        /// For a wrong-match finding: the title the folder or file name asks for, as Emby's metadata search found it.
+        /// Null when nothing fitting was found (or nothing was looked for).
+        /// </summary>
+        public string SuggestName { get; set; }
+        public int? SuggestYear { get; set; }
+        public Dictionary<string, string> SuggestIds { get; set; }
+        public string SuggestFrom { get; set; }
+
         public Issue() { }
 
         public Issue(string kind, string detail)
@@ -77,8 +86,8 @@ namespace Emby.MediaHealth.Core
             (Looks3D, "A 3D copy that Emby doesn't know is 3D",
                 "In Emby use Edit metadata and set the 3D format, or add .3D.HTAB (top and bottom) or .3D.HSBS (side by side) to the file name. This note goes away once Emby knows. If it is not 3D, mark it as fine."),
             (YearMismatch, "Matched to a title from another year",
-                "Look at which year is right. If Emby matched the wrong title, use Identify in Emby with the right title and year. If Emby's year is right and the folder's name is wrong, the Fix button renames the folder to Emby's year."),
-            (TitleMismatch, "Matched to a different title than the folder's", "Check the title Emby shows. If it is the wrong one, use Identify in Emby. If it is right, either mark it as fine (a translated or alternative title) or use the Fix button, which renames the folder to Emby's title."),
+                "Look at which is right. If Emby matched the wrong title, tick the file and use Re-match (when a suggested match is shown on its line), or use Identify in Emby. If Emby's year is right and the folder's name is wrong, the rename button sets the folder to Emby's year."),
+            (TitleMismatch, "Matched to a different title than the folder's", "Check the title Emby shows. If it is the wrong one, tick the file and use Re-match (when a suggested match is shown on its line), or use Identify in Emby. If it is right, either mark it as fine (a translated or alternative title) or use the rename button, which sets the folder to Emby's title."),
             (NfoBroken, "Metadata file (.nfo) can't be read",
                 "Emby can't use this file, so the match may be lost at the next library scan. Delete the .nfo and refresh the item's metadata so Emby writes a new one, or repair the file."),
             (ShowNfoBroken, "The show's metadata file (tvshow.nfo) can't be read",
@@ -107,6 +116,9 @@ namespace Emby.MediaHealth.Core
             : kind == TitleMismatch ? "Only for files where Emby's title is the right one. Renames the folder to Emby's title and year, and the files in it that are named after the old folder, then has Emby scan the library. Nothing is rewritten or deleted; renaming back undoes it. For a show this renames the show's folder. Don't tick a file Emby matched to the wrong title: use Identify in Emby for that."
             : CanFix(kind) ? "Rewrites the pixel shape with a stream copy (no re-encode), with a backup."
             : null;
+
+        /// <summary>What the "Re-match" button under a wrong-match group does.</summary>
+        public const string MatchNote = "For files where Emby matched the wrong title. Has Emby match the ticked files to the suggested title shown on their line (the same as Identify in Emby) and fetch its metadata and pictures again. No file is renamed or changed, apart from the .nfo Emby saves. Look the suggestion up first; Identify in Emby puts another match back.";
 
         public static int Order(string kind)
         {

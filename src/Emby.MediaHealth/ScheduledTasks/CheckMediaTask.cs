@@ -11,7 +11,9 @@ using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Notifications;
+using MediaBrowser.Controller.Providers;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.IO;
 using MediaBrowser.Model.Logging;
 using MediaBrowser.Model.Serialization;
 using MediaBrowser.Model.Tasks;
@@ -30,9 +32,14 @@ namespace Emby.MediaHealth.ScheduledTasks
         private readonly IJsonSerializer _json;
         private readonly ILogger _emby;
         private readonly INotificationManager _notifications;
+        private readonly IProviderManager _providers;
+        private readonly IFileSystem _files;
 
-        public CheckMediaTask(ILibraryManager library, ISessionManager sessions, IFfmpegManager ffmpeg, IJsonSerializer json, ILogManager logs, INotificationManager notifications)
+        public CheckMediaTask(ILibraryManager library, ISessionManager sessions, IFfmpegManager ffmpeg, IJsonSerializer json, ILogManager logs, INotificationManager notifications,
+            IProviderManager providers, IFileSystem files)
         {
+            _providers = providers;
+            _files = files;
             _notifications = notifications;
             _library = library;
             _sessions = sessions;
@@ -71,8 +78,27 @@ namespace Emby.MediaHealth.ScheduledTasks
             }
             finally
             {
+                plugin.WorkQueued = null;
                 TaskGate.Exit();
             }
+        }
+
+        // The file being read right now is given up when a Fix click comes in (see Plugin.WorkQueued).
+        private volatile CancellationTokenSource _file;
+
+        /// <summary>
+        /// Does what the Fix, Re-match and Restore buttons asked for, in the middle of a check. This task holds the list
+        /// of results while it runs, so it does them itself.
+        /// </summary>
+        private async Task DoQueued(Plugin plugin, HealthState state, List<YearFixer.Renamed> renames, ILogger log, CancellationToken ct)
+        {
+            if (!plugin.HasQueuedWork) return;
+            log.Info("A fix was asked for from the page: doing it now, then the check carries on");
+            var work = new FixWork(_ffmpeg, _json, _emby, _library, _providers, _files);
+            try { await work.RunQueued(plugin, state, ct, null).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (Exception ex) { log.Warn($"The fix asked for from the page went wrong: {ex.Message}"); }
+            renames.AddRange(work.Renames);
         }
 
         private async Task Run(Plugin plugin, PluginConfiguration cfg, RunLog log, CancellationToken ct, IProgress<double> progress)
@@ -132,12 +158,17 @@ namespace Emby.MediaHealth.ScheduledTasks
             // What Emby says about a file (its match, its season and episode) is asked again at every run, for every
             // file on record: a match put right in Emby comes off the list at the next run, not when the file itself is
             // next read, which can be 90 days away.
+            // One search per folder and run: every episode of a show has the same wrong match.
+            var suggested = new Dictionary<string, Issue>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in items)
             {
+                if (ct.IsCancellationRequested) break;
                 if (!state.Results.TryGetValue(item.Path, out var had)) continue;
                 var before = had.Issues.Where(i => EmbySide.Contains(i.Kind)).Select(i => i.Kind).ToList();
+                var old = had.Issues.Where(i => EmbySide.Contains(i.Kind)).ToList();
                 had.Issues.RemoveAll(i => EmbySide.Contains(i.Kind));
                 var now = FromEmby(item);
+                await Suggest(item, now, old, suggested, ct).ConfigureAwait(false);
                 had.Issues.AddRange(now);
                 had.Name = DisplayName(item);
                 had.ItemId = item.Id.ToString("N");
@@ -174,26 +205,39 @@ namespace Emby.MediaHealth.ScheduledTasks
                 return;
             }
 
+            // A Fix click while this check runs: the file being read is given up for the moment, the fix is done, and
+            // the file is read again. A full check takes days; a click must not wait for it.
+            var renames = new List<YearFixer.Renamed>();
+            plugin.WorkQueued = () => { try { _file?.Cancel(); } catch (ObjectDisposedException) { } };
+
             for (var n = 0; n < due.Count; n++)
             {
                 if (ct.IsCancellationRequested) { summary.Stopped = true; summary.StopReason = "stopped"; break; }
+                await DoQueued(plugin, state, renames, log, ct).ConfigureAwait(false);
                 if (cfg.MaxMinutesPerRun > 0 && started.Elapsed > TimeSpan.FromMinutes(cfg.MaxMinutesPerRun))
                 {
                     summary.Stopped = true;
                     summary.StopReason = $"reached the {cfg.MaxMinutesPerRun}-minute limit; the next run carries on";
                     break;
                 }
-                if (cfg.PauseWhilePlaying && !await WaitWhilePlaying(log, ct).ConfigureAwait(false)) { summary.Stopped = true; summary.StopReason = "stopped"; break; }
+                if (cfg.PauseWhilePlaying && !await WaitWhilePlaying(plugin, log, ct).ConfigureAwait(false)) { summary.Stopped = true; summary.StopReason = "stopped"; break; }
+                if (plugin.HasQueuedWork) { n--; continue; }
 
                 var item = due[n];
+                // Its folder was renamed by a fix a moment ago: Emby lists it under the new name at the next run.
+                if (renames.Any(done => done.Map(item.Path) != item.Path)) continue;
                 FileResult r;
+                var file = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                _file = file;
                 try
                 {
+                    // A click that came in while the token was being set up.
+                    if (plugin.HasQueuedWork) { n--; continue; }
                     state.Results.TryGetValue(item.Path, out var previous);
                     if (cfg.KeepChecksums && Unchanged(item.Path, previous))
                     {
                         // Same size and date as when it was checked: compare the checksum only.
-                        r = await checker.Recheck(item.Path, previous, options, limiter, ct).ConfigureAwait(false);
+                        r = await checker.Recheck(item.Path, previous, options, limiter, file.Token).ConfigureAwait(false);
                         if (r == null)
                         {
                             previous.CheckedUtc = DateTime.UtcNow;
@@ -206,7 +250,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                     }
                     else
                     {
-                        r = await checker.Check(item.Path, options, limiter, ct).ConfigureAwait(false);
+                        r = await checker.Check(item.Path, options, limiter, file.Token).ConfigureAwait(false);
                     }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -215,10 +259,21 @@ namespace Emby.MediaHealth.ScheduledTasks
                     summary.StopReason = "stopped";
                     break;
                 }
+                catch (OperationCanceledException) when (file.IsCancellationRequested)
+                {
+                    // Given up for a fix: this file is read again after it.
+                    n--;
+                    continue;
+                }
                 catch (Exception ex)
                 {
                     log.Warn($"Could not check {item.Path}: {ex.Message}");
                     continue;
+                }
+                finally
+                {
+                    _file = null;
+                    file.Dispose();
                 }
                 if (r.Stamp == null && r.Issues.Count == 0)
                 {
@@ -233,7 +288,10 @@ namespace Emby.MediaHealth.ScheduledTasks
                 r.ItemId = item.Id.ToString("N");
                 // Emby knows it is 3D (from the file name or the metadata editor): its odd shape is as it should be.
                 if (Is3DInEmby(item)) r.Issues.RemoveAll(i => i.Kind == Kinds.Looks3D || i.Kind == Kinds.DarOdd);
-                r.Issues.AddRange(FromEmby(item));
+                var fromEmby = FromEmby(item);
+                state.Results.TryGetValue(item.Path, out var hadBefore);
+                await Suggest(item, fromEmby, hadBefore?.Issues, suggested, ct).ConfigureAwait(false);
+                r.Issues.AddRange(fromEmby);
                 if (item is Episode)
                 {
                     if (doubles.TryGetValue(item.Path, out var twice)) r.Issues.Add(twice);
@@ -287,7 +345,10 @@ namespace Emby.MediaHealth.ScheduledTasks
                 }
             }
 
-            summary.Left = items.Count(i => IsDue(state, i.Path, cfg));
+            plugin.WorkQueued = null;
+            if (!ct.IsCancellationRequested) await DoQueued(plugin, state, renames, log, ct).ConfigureAwait(false);
+
+            summary.Left = items.Count(i => renames.All(done => done.Map(i.Path) == i.Path) && IsDue(state, i.Path, cfg));
             summary.FinishedUtc = DateTime.UtcNow;
             state.LastRun = summary;
             Save(plugin, state);
@@ -315,6 +376,74 @@ namespace Emby.MediaHealth.ScheduledTasks
         {
             Kinds.YearMismatch, Kinds.TitleMismatch, Kinds.EpisodeMismatch, Kinds.EpisodeUnnumbered, Kinds.SeasonFolderMismatch
         };
+
+        private static void Copy(Issue from, Issue to)
+        {
+            to.SuggestName = from.SuggestName;
+            to.SuggestYear = from.SuggestYear;
+            to.SuggestIds = from.SuggestIds;
+            to.SuggestFrom = from.SuggestFrom;
+        }
+
+        /// <summary>
+        /// For a wrong-match finding: asks Emby's metadata search (the one Identify uses) for the title the folder or
+        /// file name asks for, and notes the answer that fits on the finding. Kept from the last run while the finding
+        /// reads the same, so the internet is asked once per finding, not at every run.
+        /// </summary>
+        private async Task Suggest(BaseItem item, List<Issue> now, List<Issue> before, Dictionary<string, Issue> thisRun, CancellationToken ct)
+        {
+            var issue = now.FirstOrDefault(i => i.Kind == Kinds.YearMismatch || i.Kind == Kinds.TitleMismatch);
+            if (issue == null) return;
+            var kept = before?.FirstOrDefault(i => i.Kind == issue.Kind && i.Detail == issue.Detail && i.SuggestIds != null && i.SuggestIds.Count > 0);
+            if (kept != null) { Copy(kept, issue); return; }
+            var isEpisode = item is Episode;
+            var key = (isEpisode ? YearFixer.YearFolder(item.Path) : item.Path) ?? item.Path;
+            if (thisRun.TryGetValue(key, out var done)) { Copy(done, issue); return; }
+            thisRun[key] = issue;
+            try
+            {
+                BaseItem target = isEpisode ? ((Episode)item).Series : item;
+                if (target == null) return;
+                var folderYear = Metadata.FolderYear(item.Path).Year;
+                var ids = target.ProviderIds?.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                var names = new[] { target.Name, target.OriginalTitle };
+                foreach (var name in MatchSuggestion.SearchNames(item.Path, isEpisode))
+                {
+                    var results = target is Series series ? await Search<Series, SeriesInfo>(series.GetLookupInfo(_library.GetLibraryOptions(series)), name, folderYear, ct).ConfigureAwait(false)
+                        : target is MediaBrowser.Controller.Entities.Movies.Movie movie ? await Search<MediaBrowser.Controller.Entities.Movies.Movie, MovieInfo>(movie.GetLookupInfo(_library.GetLibraryOptions(movie)), name, folderYear, ct).ConfigureAwait(false)
+                        : null;
+                    if (results == null) return;
+                    var pick = MatchSuggestion.Pick(results, name, folderYear, ids, names, target.ProductionYear);
+                    if (pick == null) continue;
+                    issue.SuggestName = pick.Name;
+                    issue.SuggestYear = pick.Year;
+                    issue.SuggestIds = pick.Ids;
+                    issue.SuggestFrom = pick.From;
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                // No internet, a provider that is down: the finding is listed without a suggestion and asked again next run.
+                _emby.Debug($"MediaHealth: no match suggestion for {item.Path}: {ex.Message}");
+            }
+        }
+
+        private async Task<List<MatchCandidate>> Search<TItem, TInfo>(TInfo info, string name, int? year, CancellationToken ct)
+            where TItem : BaseItem, new() where TInfo : ItemLookupInfo, new()
+        {
+            info.Name = name;
+            info.Year = year;
+            info.ProviderIds = new MediaBrowser.Model.Entities.ProviderIdDictionary();
+            info.IsAutomated = true;
+            var found = await _providers.GetRemoteSearchResults<TItem, TInfo>(new RemoteSearchQuery<TInfo> { SearchInfo = info }, ct).ConfigureAwait(false);
+            return (found ?? Enumerable.Empty<MediaBrowser.Model.Providers.RemoteSearchResult>()).Select(f => new MatchCandidate
+            {
+                Name = f.Name, Year = f.ProductionYear, From = f.SearchProviderName,
+                Ids = (f.ProviderIds ?? new MediaBrowser.Model.Entities.ProviderIdDictionary()).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase)
+            }).ToList();
+        }
 
         private static List<Issue> FromEmby(BaseItem item)
         {
@@ -351,14 +480,15 @@ namespace Emby.MediaHealth.ScheduledTasks
             }
         }
 
-        /// <returns>false when the run was stopped while waiting.</returns>
-        private async Task<bool> WaitWhilePlaying(ILogger log, CancellationToken ct)
+        /// <returns>false when the run was stopped while waiting. Comes back early when a fix was asked for.</returns>
+        private async Task<bool> WaitWhilePlaying(Plugin plugin, ILogger log, CancellationToken ct)
         {
             var noted = false;
             while (_sessions.Sessions.Any(s => s.NowPlayingItem != null))
             {
+                if (plugin.HasQueuedWork) return true;
                 if (!noted) { log.Info("Waiting: something is playing"); noted = true; }
-                try { await Task.Delay(TimeSpan.FromMinutes(1), ct).ConfigureAwait(false); }
+                try { await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return false; }
             }
             if (noted) log.Info("Carrying on: nothing is playing");

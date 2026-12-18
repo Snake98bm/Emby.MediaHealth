@@ -9,6 +9,7 @@ using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.IO;
 using MediaBrowser.Model.Logging;
 using MediaBrowser.Model.Serialization;
 using MediaBrowser.Model.Tasks;
@@ -23,11 +24,13 @@ namespace Emby.MediaHealth.ScheduledTasks
         private readonly ILogger _emby;
         private readonly ILibraryManager _library;
         private readonly IProviderManager _providers;
+        private readonly IFileSystem _files;
 
-        public FixMediaTask(IFfmpegManager ffmpeg, IJsonSerializer json, ILogManager logs, ILibraryManager library, IProviderManager providers)
+        public FixMediaTask(IFfmpegManager ffmpeg, IJsonSerializer json, ILogManager logs, ILibraryManager library, IProviderManager providers, IFileSystem files)
         {
             _library = library;
             _providers = providers;
+            _files = files;
             _ffmpeg = ffmpeg;
             _json = json;
             _emby = logs.GetLogger("MediaHealth");
@@ -35,34 +38,97 @@ namespace Emby.MediaHealth.ScheduledTasks
 
         public string Name => "Fix or restore chosen media";
         public string Key => "MediaHealthFix";
-        public string Description => "Fixes the files chosen on the MediaHealth page (pixel shape, silent sound after the picture ends, unreadable .nfo), or restores their backups.";
+        public string Description => "Fixes the files chosen on the MediaHealth page (pixel shape, silent sound after the picture ends, unreadable .nfo, a folder named with the wrong year or title, a wrong match), or restores their backups. While a check is running, the check does them itself between two files.";
         public string Category => "MediaHealth";
 
         public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => Array.Empty<TaskTriggerInfo>();
 
-        internal static string LastResult { get; private set; }
+        internal static string LastResult { get; set; }
+
+        /// <summary>What is being fixed or restored this moment, for the line at the top of the page; null when nothing is.</summary>
+        internal static volatile string Now;
 
         public async Task Execute(CancellationToken cancellationToken, IProgress<double> progress)
         {
             var plugin = Plugin.Instance;
-            var fixes = plugin.TakeFixes();
-            var restores = plugin.TakeRestores();
-            if (fixes.Count + restores.Count == 0) return;
+            if (!plugin.HasQueuedWork) return;
             if (!TaskGate.TryEnter())
             {
-                plugin.QueueFixes(fixes);
-                plugin.QueueRestores(restores);
-                LastResult = "Waiting: " + TaskGate.BusyMessage + ". Click the button again when it has finished.";
+                // The running check holds the list of results: it takes what is queued itself, after the file it is on.
+                LastResult = $"{DateTime.Now:d MMM HH:mm}: queued. A check is running; it does this as soon as it has finished the file it is reading (usually a few minutes).";
                 return;
             }
             try
             {
+                var state = plugin.State.Load();
+                await new FixWork(_ffmpeg, _json, _emby, _library, _providers, _files).RunQueued(plugin, state, cancellationToken, progress).ConfigureAwait(false);
+            }
+            finally
+            {
+                TaskGate.Exit();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Does what the Fix, Re-match and Restore buttons queued. Run by the fix task, and by a running check between two
+    /// files: a full check takes days on a big library, and a click must not wait for it to end.
+    /// </summary>
+    public class FixWork
+    {
+        private readonly IFfmpegManager _ffmpeg;
+        private readonly IJsonSerializer _json;
+        private readonly ILogger _emby;
+        private readonly ILibraryManager _library;
+        private readonly IProviderManager _providers;
+        private readonly IFileSystem _files;
+
+        public FixWork(IFfmpegManager ffmpeg, IJsonSerializer json, ILogger emby, ILibraryManager library, IProviderManager providers, IFileSystem files)
+        {
+            _ffmpeg = ffmpeg;
+            _json = json;
+            _emby = emby;
+            _library = library;
+            _providers = providers;
+            _files = files;
+        }
+
+        /// <summary>Folders a rename fix moved in this call: old folder → what was renamed.</summary>
+        public List<YearFixer.Renamed> Renames { get; } = new List<YearFixer.Renamed>();
+
+        /// <returns>false when nothing was queued.</returns>
+        public async Task<bool> RunQueued(Plugin plugin, HealthState state, CancellationToken cancellationToken, IProgress<double> progress)
+        {
+            var fixes = plugin.TakeFixes();
+            var restores = plugin.TakeRestores();
+            if (fixes.Count + restores.Count == 0) return false;
+            try
+            {
                 using (var log = new RunLog(plugin.LogDirectory, Plugin.RunLogPrefix + "-fix", _emby))
-                {
-                    var state = plugin.State.Load();
+                    await RunTaken(plugin, state, fixes, restores, log, cancellationToken, progress).ConfigureAwait(false);
+            }
+            finally
+            {
+                FixMediaTask.Now = null;
+            }
+            return true;
+        }
+
+        private static string What(FixWhat what) =>
+            what.HasFlag(FixWhat.Match) ? "matching it again in Emby"
+            : what.HasFlag(FixWhat.Year) || what.HasFlag(FixWhat.Title) ? "renaming its folder"
+            : what.HasFlag(FixWhat.Nfo) ? "replacing its .nfo"
+            : what.HasFlag(FixWhat.SilentTail) ? "trimming its silent end"
+            : "setting its pixel shape";
+
+        private async Task RunTaken(Plugin plugin, HealthState state, Dictionary<string, FixWhat> fixes, List<string> restores, RunLog log,
+            CancellationToken cancellationToken, IProgress<double> progress)
+        {
+            {
                     int ok = 0, failed = 0;
                     foreach (var b in restores)
                     {
+                        FixMediaTask.Now = $"Restoring {b}";
                         var why = FixRunner.Restore(state, b, log);
                         if (why == null) ok++;
                         else { failed++; log.Warn($"Not restored {b}: {why}"); }
@@ -79,6 +145,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                     {
                         var path = fix.Key;
                         if (cancellationToken.IsCancellationRequested) break;
+                        FixMediaTask.Now = $"Fixing {n + 1} of {fixes.Count} ({What(fix.Value)}): {path}";
                         string why;
                         try
                         {
@@ -97,7 +164,12 @@ namespace Emby.MediaHealth.ScheduledTasks
                             if (rewrite != FixWhat.None)
                                 why = await runner.Fix(path, state, s => { plugin.SaveState(s); return true; }, plugin.Backups,
                                     plugin.Configuration.BackupFolder, TimeSpan.FromMinutes(3), cancellationToken, rewrite).ConfigureAwait(false) ?? why;
-                            if (fix.Value.HasFlag(FixWhat.Year) || fix.Value.HasFlag(FixWhat.Title))
+                            if (fix.Value.HasFlag(FixWhat.Match))
+                            {
+                                why = Rematch(path, state, log) ?? why;
+                                plugin.SaveState(state);
+                            }
+                            else if (fix.Value.HasFlag(FixWhat.Year) || fix.Value.HasFlag(FixWhat.Title))
                             {
                                 why = FixName(path, state, log, fix.Value.HasFlag(FixWhat.Title)) ?? why;
                                 plugin.SaveState(state);
@@ -114,20 +186,59 @@ namespace Emby.MediaHealth.ScheduledTasks
                         }
                         if (why == null) ok++;
                         else { failed++; log.Warn($"Not fixed {path}: {why}"); }
-                        progress.Report(100.0 * ++n / fixes.Count);
+                        progress?.Report(100.0 * ++n / fixes.Count);
                     }
                     plugin.SaveState(state);
-                    var left = fixes.Count - ok - failed;
-                    LastResult = $"{DateTime.Now:d MMM HH:mm}: {ok} done, {failed} not done"
+                    var left = fixes.Count - (ok + failed - restores.Count);
+                    FixMediaTask.LastResult = $"{DateTime.Now:d MMM HH:mm}: {ok} done, {failed} not done"
                                  + (cancellationToken.IsCancellationRequested && left > 0 ? $", stopped with {left} not started (tick them again to fix them)" : "")
                                  + (failed > 0 ? $" (see log {log.FileName})" : "") + ".";
-                    log.Summary(LastResult);
-                }
+                    log.Summary(FixMediaTask.LastResult);
             }
-            finally
+        }
+
+        /// <summary>
+        /// Has Emby match the item to the title the finding suggests, the way Identify does, and fetch everything for
+        /// it again. For an episode it is the show that is matched again.
+        /// </summary>
+        /// <returns>null when Emby was asked, else why not.</returns>
+        private string Rematch(string path, HealthState state, ILogger log)
+        {
+            if (!state.Results.TryGetValue(path, out var r)) return "it is no longer on the list";
+            var issue = r.Issues.FirstOrDefault(i => (i.Kind == Kinds.YearMismatch || i.Kind == Kinds.TitleMismatch) && i.SuggestIds != null && i.SuggestIds.Count > 0);
+            if (issue == null) return "no suggested match is on record for it; use Identify in Emby";
+            var item = _library.FindByPath(path, false);
+            if (item == null) return "Emby has no item for it; scan the library first";
+            var target = item is Episode ep ? (BaseItem)ep.Series : item;
+            if (target == null) return "Emby has no show for this episode";
+
+            var was = $"{target.Name} ({target.ProductionYear})";
+            var ids = new MediaBrowser.Model.Entities.ProviderIdDictionary();
+            foreach (var id in issue.SuggestIds) ids[id.Key] = id.Value;
+            var result = new MediaBrowser.Model.Providers.RemoteSearchResult
             {
-                TaskGate.Exit();
-            }
+                Name = issue.SuggestName, ProductionYear = issue.SuggestYear, ProviderIds = ids, SearchProviderName = issue.SuggestFrom
+            };
+            // As Emby's own Identify: the ids of the old match go, the chosen one's take their place, and everything is
+            // fetched again for it.
+            target.ProviderIds = ids;
+            target.UpdateToRepository(ItemUpdateType.MetadataEdit);
+            _providers.QueueRefresh(target.InternalId, new MetadataRefreshOptions(_files)
+            {
+                SearchResult = result,
+                ReplaceAllMetadata = true,
+                ReplaceAllImages = true,
+                MetadataRefreshMode = MetadataRefreshMode.FullRefresh,
+                ImageRefreshMode = MetadataRefreshMode.FullRefresh,
+                Recursive = target is MediaBrowser.Controller.Entities.TV.Series
+            }, RefreshPriority.High);
+            var now = MatchSuggestion.Describe(issue.SuggestName, issue.SuggestYear, issue.SuggestIds);
+            log.Info($"Asked Emby to match \"{path}\" to {now} (it was {was}). Emby fetches the new metadata in the background.");
+            // Off the list for every file the match was for (all episodes of a show); the next check judges it afresh.
+            foreach (var other in state.Results.Values)
+                other.Issues.RemoveAll(i => (i.Kind == Kinds.YearMismatch || i.Kind == Kinds.TitleMismatch) && i.SuggestIds != null
+                                            && MatchSuggestion.Describe(i.SuggestName, i.SuggestYear, i.SuggestIds) == now && i.Detail == issue.Detail);
+            return null;
         }
 
         /// <summary>
@@ -162,6 +273,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             }
             if (done == null) return problem;
             YearFixer.Remap(state, done);
+            Renames.Add(done);
             log.Info($"Renamed \"{done.OldFolder}\" to \"{System.IO.Path.GetFileName(done.NewFolder)}\" (Emby has {named.Name}, {year})"
                      + (done.Files.Count > 0 ? "; files inside: " + string.Join(", ", done.Files.Select(f => $"{f.Key} -> {f.Value}")) : "")
                      + ". To undo, rename them back.");

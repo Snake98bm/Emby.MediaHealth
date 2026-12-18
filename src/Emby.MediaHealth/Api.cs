@@ -37,6 +37,25 @@ namespace Emby.MediaHealth
 
         /// <summary>The kind of finding to fix (the group the button is under).</summary>
         public string Kind { get; set; }
+
+        /// <summary>"match" for the Re-match button under a wrong-match group; else the group's own fix.</summary>
+        public string Action { get; set; }
+    }
+
+    [Route("/MediaHealth/Nfo", "GET", Summary = "The text of the .nfo a finding is about", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class GetNfo : IReturn<NfoDto>
+    {
+        /// <summary>The video the finding is listed on.</summary>
+        public string Path { get; set; }
+        public string Kind { get; set; }
+    }
+
+    public class NfoDto
+    {
+        public string Path { get; set; }
+        public string Text { get; set; }
+        public string Note { get; set; }
     }
 
     [Route("/MediaHealth/Update", "GET", Summary = "The plugin's update status", IsHidden = true)]
@@ -95,6 +114,15 @@ namespace Emby.MediaHealth
         public double SizeGiB { get; set; }
         public bool Ignored { get; set; }
         public bool CanFix { get; set; }
+
+        /// <summary>Wrong-match findings: "Orientation Day (2010), IMDb tt1753783", the match Re-match would set; else null.</summary>
+        public string Suggest { get; set; }
+
+        /// <summary>A page to look the suggestion up on.</summary>
+        public string SuggestUrl { get; set; }
+
+        /// <summary>.nfo findings: the full path of the file the finding is about.</summary>
+        public string NfoPath { get; set; }
     }
 
     public class GroupDto
@@ -105,6 +133,12 @@ namespace Emby.MediaHealth
 
         /// <summary>What the Fix button does for this kind; null when the plugin can't fix it.</summary>
         public string FixNote { get; set; }
+
+        /// <summary>What the Re-match button does; null when no file in the group has a suggested match.</summary>
+        public string MatchNote { get; set; }
+
+        /// <summary>The words on the group's fix button.</summary>
+        public string FixLabel { get; set; }
         public List<FindingDto> Items { get; set; }
     }
 
@@ -121,6 +155,9 @@ namespace Emby.MediaHealth
         public string Status { get; set; }
         public bool Running { get; set; }
         public string FixStatus { get; set; }
+
+        /// <summary>What is being fixed this moment; null when nothing is.</summary>
+        public string FixNow { get; set; }
         public int Checked { get; set; }
         public int WithProblems { get; set; }
         public List<GroupDto> Groups { get; set; }
@@ -167,11 +204,71 @@ namespace Emby.MediaHealth
             // Only files on the list: the paths come from the browser.
             var what = FixRunner.For(request.Kind ?? "");
             if (what == FixWhat.None) return Build(false, "Nothing to fix: that kind of finding has no fix here.");
-            var known = paths.Where(p => state.Results.TryGetValue(p, out var r) && r.Issues.Any(i => FixRunner.For(i.Kind) == what)).ToList();
+            var match = string.Equals(request.Action, "match", StringComparison.OrdinalIgnoreCase);
+            if (match && what != FixWhat.Year && what != FixWhat.Title) return Build(false, "Nothing to do: only a wrong match can be matched again.");
+            var known = paths.Where(p => state.Results.TryGetValue(p, out var r) && r.Issues.Any(i => FixRunner.For(i.Kind) == what
+                && (!match || i.SuggestIds != null && i.SuggestIds.Count > 0))).ToList();
+            if (match) what = FixWhat.Match;
             if (known.Count == 0) return Build(false, "Nothing to fix: none of those files are on the list. Click Refresh.");
             Plugin.QueueFixes(known.Select(p => new KeyValuePair<string, FixWhat>(p, what)));
             _tasks.QueueIfNotRunning<FixMediaTask>();
             return Build(false, $"Fixing {known.Count} file{(known.Count == 1 ? "" : "s")}, started at {DateTime.Now:HH:mm}.");
+        }
+
+        /// <summary>The .nfo a finding is about, so it can be read on the page: a browser can't open a file on a share.</summary>
+        public object Get(GetNfo request)
+        {
+            var state = Plugin.State.Load();
+            var path = request.Path ?? "";
+            // Only for a file that has such a finding: the path comes from the browser.
+            if (!state.Results.TryGetValue(path, out var r) || !r.Issues.Any(i => i.Kind == request.Kind && (i.Kind == Kinds.NfoBroken || i.Kind == Kinds.ShowNfoBroken)))
+                return new NfoDto { Note = "That finding is no longer on the list. Click Refresh." };
+            var nfo = NfoPath(path, r.Issues.First(i => i.Kind == request.Kind));
+            if (nfo == null) return new NfoDto { Note = "The .nfo isn't there any more." };
+            try
+            {
+                var info = new System.IO.FileInfo(nfo);
+                if (!info.Exists) return new NfoDto { Path = nfo, Note = "The file isn't there any more." };
+                if (info.Length == 0) return new NfoDto { Path = nfo, Text = "", Note = "The file is empty: 0 bytes." };
+                var bytes = new byte[(int)Math.Min(info.Length, 64 * 1024)];
+                int read;
+                using (var s = new System.IO.FileStream(nfo, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+                    read = s.Read(bytes, 0, bytes.Length);
+                var size = $"{info.Length:N0} bytes";
+                if (bytes.Take(read).All(b => b == 0)) return new NfoDto { Path = nfo, Text = "", Note = $"{size}, all of them zeros (shown: the first {read:N0})." };
+                // Zeros and other control characters as dots, so a half-damaged file shows where it goes wrong.
+                var text = new string(System.Text.Encoding.UTF8.GetString(bytes, 0, read).Select(c => c == '\n' || c == '\r' || c == '\t' || c >= ' ' ? c : '.').ToArray());
+                return new NfoDto { Path = nfo, Text = text, Note = info.Length > read ? $"{size}; the first {read:N0} are shown." : size + "." };
+            }
+            catch (Exception ex)
+            {
+                return new NfoDto { Path = nfo, Note = "It can't be opened: " + ex.Message };
+            }
+        }
+
+        /// <summary>The file an .nfo finding is about: the finding's detail starts with its name ("Film.nfo: it is empty").</summary>
+        internal static string NfoPath(string videoPath, Issue issue)
+        {
+            try
+            {
+                if (issue.Kind == Kinds.ShowNfoBroken)
+                {
+                    var dir = System.IO.Path.GetDirectoryName(videoPath);
+                    for (var level = 0; level <= NfoFixer.MaxLevelsUp && !string.IsNullOrEmpty(dir); level++, dir = System.IO.Path.GetDirectoryName(dir))
+                    {
+                        var show = System.IO.Path.Combine(dir, "tvshow.nfo");
+                        if (System.IO.File.Exists(show)) return show;
+                    }
+                    return null;
+                }
+                var detail = issue.Detail ?? "";
+                return Nfo.For(videoPath).FirstOrDefault(n => detail.StartsWith(System.IO.Path.GetFileName(n) + ":", StringComparison.OrdinalIgnoreCase))
+                       ?? Nfo.For(videoPath).FirstOrDefault();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         public object Post(StartRestore request)
@@ -237,6 +334,9 @@ namespace Emby.MediaHealth
             return SarFixer.CannotFix(path, codec) == null;
         }
 
+        // "Show 01x02 Title", as CheckMediaTask.DisplayName writes an episode.
+        private static bool IsEpisodeName(string name) => System.Text.RegularExpressions.Regex.IsMatch(name, @" \d{2,}x\d{2,}( |$)");
+
         private static List<string> Lines(string text) =>
             (text ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
@@ -266,6 +366,9 @@ namespace Emby.MediaHealth
                     Title = Kinds.Title(g.Key),
                     Fix = Kinds.Fix(g.Key),
                     FixNote = Kinds.FixNote(g.Key),
+                    MatchNote = g.Any(x => x.Issue.SuggestIds != null && x.Issue.SuggestIds.Count > 0) ? Kinds.MatchNote : null,
+                    FixLabel = g.Key == Kinds.YearMismatch ? "Rename ticked folders to Emby's year"
+                        : g.Key == Kinds.TitleMismatch ? "Rename ticked folders to Emby's title" : "Fix ticked files",
                     Items = g.OrderBy(x => x.Path, StringComparer.OrdinalIgnoreCase).Select(x => new FindingDto
                     {
                         Path = x.Path,
@@ -274,15 +377,20 @@ namespace Emby.MediaHealth
                         Detail = x.Issue.Detail,
                         SizeGiB = Math.Round((x.Result.Stamp?.Size ?? 0) / 1073741824.0, 1),
                         Ignored = x.Ignored,
-                        CanFix = Kinds.CanFix(g.Key) && !state.IsRestored(x.Path) && Fixable(g.Key, x.Path, x.Result.Video)
+                        CanFix = Kinds.CanFix(g.Key) && !state.IsRestored(x.Path) && Fixable(g.Key, x.Path, x.Result.Video),
+                        Suggest = x.Issue.SuggestIds != null && x.Issue.SuggestIds.Count > 0 ? MatchSuggestion.Describe(x.Issue.SuggestName, x.Issue.SuggestYear, x.Issue.SuggestIds) : null,
+                        SuggestUrl = x.Issue.SuggestIds != null ? MatchSuggestion.Url(x.Issue.SuggestIds, x.Path != null && x.Result.Name != null && x.Result.ItemId != null && IsEpisodeName(x.Result.Name)) : null,
+                        // No look at the share here (the page asks every 10 seconds): the name is in the finding.
+                        NfoPath = g.Key == Kinds.NfoBroken ? NfoPath(x.Path, x.Issue) : null
                     }).ToList()
                 }).ToList();
 
             return new ResultsDto
             {
                 Status = status,
-                Running = running || IsRunning<FixMediaTask>(),
+                Running = running || IsRunning<FixMediaTask>() || FixMediaTask.Now != null,
                 FixStatus = FixMediaTask.LastResult,
+                FixNow = FixMediaTask.Now,
                 Checked = state.Results.Count,
                 WithProblems = state.Results.Count(kv => kv.Value.Issues.Any(i => !state.IsIgnored(kv.Key, i.Kind))),
                 Groups = groups,
