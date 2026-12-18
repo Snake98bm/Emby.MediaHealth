@@ -113,4 +113,13 @@ public class LogsAndCleanupTests
         }
         finally { Directory.Delete(dir, true); }
     }
+
+    [Fact]
+    public void A_file_matched_to_its_own_name_is_no_title_mismatch()
+    {
+        var path = Path.Combine("Movies", "Despicable Me - Minion Madness (2010)", "Orientation Day.avi");
+        Assert.Null(Metadata.JudgeTitle(path, 2010, "Orientation Day"));
+        Assert.NotNull(Metadata.JudgeTitle(path, 2010, "Banana"));
+        Assert.Null(Metadata.JudgeTitle(path, 2010, "Despicable Me Presents: Minion Madness"));
+    }
 }

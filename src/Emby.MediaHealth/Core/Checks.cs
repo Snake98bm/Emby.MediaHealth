@@ -543,6 +543,11 @@ namespace Emby.MediaHealth.Core
             var names = (matchedNames ?? new string[0]).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
             if (folderTitle.Length == 0 || names.Count == 0) return null;
             if (names.Any(n => SameTitle(folderTitle, n))) return null;
+            // A file with a name of its own in a folder named for a set (Orientation Day.avi in "Despicable Me - Minion
+            // Madness (2010)"): matched to what the file is called is right. Without this the re-match to the file's
+            // title was listed again, with the folder's title as the suggestion.
+            var fileTitle = YearInName.Split(System.IO.Path.GetFileNameWithoutExtension(path) ?? "")[0].Trim();
+            if (Words(fileTitle).Count > 0 && names.Any(n => SameTitle(fileTitle, n))) return null;
             return new Issue(Kinds.TitleMismatch, $"folder \"{folder}\" but Emby has {names[0]}" + (matchedYear > 0 ? $" ({matchedYear})" : ""));
         }
 
