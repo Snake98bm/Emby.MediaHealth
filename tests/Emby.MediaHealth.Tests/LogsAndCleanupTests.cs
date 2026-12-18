@@ -213,4 +213,32 @@ public class LogsAndCleanupTests
         Assert.NotNull(Metadata.JudgeShowTitle(Shows("Heroes"), 2015, "Heroes Reborn"));
         Assert.Null(Metadata.JudgeShowTitle(Shows("Heroes"), 2015, "Heroes Reborn", "Heroes"));
     }
+
+    [Fact]
+    public void A_scrubbed_report_has_no_names_but_keeps_what_the_checks_read()
+    {
+        var path = @"\\192.168.10.18\Emby\Shows\The Middle (2009)\Season 02\The Middle S02E05 1080p.mkv";
+        var input = new FileReport.Input
+        {
+            Note = "stops after 6 minutes", PluginVersion = "0.2.15", EmbyVersion = "4.10.3.0", System = "Windows", Path = path, File = "1,000 bytes",
+            Names = { "Foreign Exchange", "The Middle", null },
+            Emby = { "Episode: Foreign Exchange (2010)", "Show: The Middle (2009), season 2, episode 5", "Ids: Imdb tt1442464" },
+            Record = { @"Finding title_mismatch: folder ""The Middle (2009)"" but Emby has Malcolm, see C:\Users\brad\x" },
+            Ffprobe = "{\n \"format\": {\n  \"filename\": \"" + path.Replace("\\", "\\\\") + "\",\n  \"tags\": {\n   \"title\": \"The Middle\",\n   \"language\": \"eng\",\n   \"encoder\": \"x\"\n  }\n }\n}"
+        };
+        var plain = FileReport.Build(input, false);
+        Assert.Contains("The Middle S02E05 1080p.mkv", plain);
+        Assert.Contains("tt1442464", plain);
+        Assert.Contains("\"encoder\"", plain);
+
+        var text = FileReport.Build(input, true);
+        foreach (var gone in new[] { "Middle", "Foreign Exchange", "192.168", "Emby\\Shows", "tt1442464", "brad", "encoder", "filename" })
+            Assert.DoesNotContain(gone, text, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("file S02E05 1080p.mkv", text);
+        Assert.Contains("(2009)", text);
+        Assert.Contains("Season 02", text);
+        Assert.Contains("\"language\": \"eng\"", text);
+        Assert.Contains("stops after 6 minutes", text);
+        Assert.Contains(@"\\server\", text);
+    }
 }
