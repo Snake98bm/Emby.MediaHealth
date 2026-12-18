@@ -56,6 +56,12 @@ namespace Emby.MediaHealth
         public string Path { get; set; }
         public string Text { get; set; }
         public string Note { get; set; }
+
+        /// <summary>The file's own name, for saving it.</summary>
+        public string Name { get; set; }
+
+        /// <summary>The file as it is, byte for byte (Base64), for the Download link; null when it is over 2 MB or can't be read.</summary>
+        public string Base64 { get; set; }
     }
 
     [Route("/MediaHealth/Update", "GET", Summary = "The plugin's update status", IsHidden = true)]
@@ -229,16 +235,20 @@ namespace Emby.MediaHealth
             {
                 var info = new System.IO.FileInfo(nfo);
                 if (!info.Exists) return new NfoDto { Path = nfo, Note = "The file isn't there any more." };
-                if (info.Length == 0) return new NfoDto { Path = nfo, Text = "", Note = "The file is empty: 0 bytes." };
-                var bytes = new byte[(int)Math.Min(info.Length, 64 * 1024)];
-                int read;
+                var name = System.IO.Path.GetFileName(nfo);
+                if (info.Length == 0) return new NfoDto { Path = nfo, Name = name, Base64 = "", Text = "", Note = "The file is empty: 0 bytes." };
+                var whole = info.Length <= 2 * 1024 * 1024;
+                var bytes = new byte[(int)Math.Min(info.Length, whole ? info.Length : 64 * 1024)];
+                var got = 0;
                 using (var s = new System.IO.FileStream(nfo, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
-                    read = s.Read(bytes, 0, bytes.Length);
+                    for (int n; got < bytes.Length && (n = s.Read(bytes, got, bytes.Length - got)) > 0;) got += n;
+                var base64 = whole ? Convert.ToBase64String(bytes, 0, got) : null;
+                var read = Math.Min(got, 64 * 1024);
                 var size = $"{info.Length:N0} bytes";
-                if (bytes.Take(read).All(b => b == 0)) return new NfoDto { Path = nfo, Text = "", Note = $"{size}, all of them zeros (shown: the first {read:N0})." };
+                if (bytes.Take(read).All(b => b == 0)) return new NfoDto { Path = nfo, Name = name, Base64 = base64, Text = "", Note = $"{size}, all of them zeros (shown: the first {read:N0})." };
                 // Zeros and other control characters as dots, so a half-damaged file shows where it goes wrong.
                 var text = new string(System.Text.Encoding.UTF8.GetString(bytes, 0, read).Select(c => c == '\n' || c == '\r' || c == '\t' || c >= ' ' ? c : '.').ToArray());
-                return new NfoDto { Path = nfo, Text = text, Note = info.Length > read ? $"{size}; the first {read:N0} are shown." : size + "." };
+                return new NfoDto { Path = nfo, Name = name, Base64 = base64, Text = text, Note = info.Length > read ? $"{size}; the first {read:N0} are shown." : size + "." };
             }
             catch (Exception ex)
             {

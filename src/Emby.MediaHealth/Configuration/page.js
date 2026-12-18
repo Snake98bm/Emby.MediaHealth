@@ -12,6 +12,23 @@ define(['loading'], function (loading) {
         return api().ajax({ type: 'POST', url: api().getUrl(path), data: JSON.stringify(body || {}), contentType: 'application/json', dataType: 'json' });
     }
 
+    // navigator.clipboard only exists on https or localhost; Emby is often plain http on the LAN.
+    function copyText(text) {
+        if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+        return new Promise(function (ok, fail) {
+            var t = document.createElement('textarea');
+            t.value = text;
+            t.style.position = 'fixed';
+            t.style.opacity = '0';
+            document.body.appendChild(t);
+            t.select();
+            var done = false;
+            try { done = document.execCommand('copy'); } catch (e) { }
+            document.body.removeChild(t);
+            if (done) ok(); else fail();
+        });
+    }
+
     function h(tag, attrs, children) {
         var e = document.createElement(tag);
         Object.keys(attrs || {}).forEach(function (k) {
@@ -87,16 +104,49 @@ define(['loading'], function (loading) {
                     if (g.Kind === 'nfo_broken' || g.Kind === 'show_nfo_broken') {
                         var shown = h('div', { style: 'display:none' });
                         if (f.NfoPath) extra.push(h('div', { class: 'mh-path', text: f.NfoPath }));
-                        extra.push(h('button', { type: 'button', class: 'mh-btn mh-small', style: 'margin-top:.3em', text: 'Show contents', onclick: function () {
-                            if (shown.style.display === '') { shown.style.display = 'none'; return; }
-                            shown.style.display = '';
-                            shown.textContent = 'Reading…';
-                            getJson('MediaHealth/Nfo', { Path: f.Path, Kind: g.Kind }).then(function (n) {
-                                shown.innerHTML = '';
-                                shown.appendChild(h('div', { class: 'mh-path', text: (n.Path ? n.Path + ' – ' : '') + (n.Note || '') }));
-                                if (n.Text) shown.appendChild(h('pre', { class: 'mh-nfo', text: n.Text }));
-                            }, function () { shown.textContent = 'Could not read it.'; });
-                        } }));
+                        var fetched = null;
+                        var nfo = function () { return fetched || (fetched = getJson('MediaHealth/Nfo', { Path: f.Path, Kind: g.Kind })); };
+                        var said = h('span', { class: 'mh-help', style: 'margin-left:.6em' });
+                        var say = function (t) { said.textContent = t; setTimeout(function () { if (said.textContent === t) said.textContent = ''; }, 5000); };
+                        extra.push(h('div', { style: 'margin-top:.3em' }, [
+                            h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Show contents', onclick: function () {
+                                if (shown.style.display === '') { shown.style.display = 'none'; return; }
+                                shown.style.display = '';
+                                shown.textContent = 'Reading…';
+                                nfo().then(function (n) {
+                                    shown.innerHTML = '';
+                                    shown.appendChild(h('div', { class: 'mh-path', text: (n.Path ? n.Path + ' – ' : '') + (n.Note || '') }));
+                                    if (n.Text) shown.appendChild(h('pre', { class: 'mh-nfo', text: n.Text }));
+                                }, function () { fetched = null; shown.textContent = 'Could not read it.'; });
+                            } }),
+                            ' ',
+                            // A browser won't open a link to a file on a share: the path is copied for Explorer's
+                            // address bar instead, and the file itself can be saved from here.
+                            h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Copy path', onclick: function () {
+                                nfo().then(function (n) {
+                                    var path = n.Path || f.NfoPath;
+                                    if (!path) { say(n.Note || 'The file is not there.'); return; }
+                                    copyText(path).then(function () { say('Copied. Paste it into File Explorer\'s address bar.'); },
+                                        function () { say('Could not copy: select the path above and copy it by hand.'); });
+                                }, function () { fetched = null; say('Could not read it.'); });
+                            } }),
+                            ' ',
+                            h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Download file', onclick: function () {
+                                nfo().then(function (n) {
+                                    if (n.Base64 == null) { say(n.Note || 'It is too big to download from here.'); return; }
+                                    var raw = atob(n.Base64), bytes = new Uint8Array(raw.length);
+                                    for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+                                    var url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+                                    var a = h('a', { href: url, download: n.Name || 'file.nfo' });
+                                    document.body.appendChild(a);
+                                    a.click();
+                                    document.body.removeChild(a);
+                                    setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+                                    say(raw.length ? 'Saved to your Downloads folder.' : 'Saved to your Downloads folder (the file is empty: 0 bytes).');
+                                }, function () { fetched = null; say('Could not read it.'); });
+                            } }),
+                            said
+                        ]));
                         extra.push(shown);
                     }
                     return h('tr', { class: f.Ignored ? 'mh-ignored' : '' }, [
