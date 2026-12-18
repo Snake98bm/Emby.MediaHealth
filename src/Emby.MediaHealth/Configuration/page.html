@@ -27,7 +27,7 @@
         #mediaHealthPage .mh-btn[disabled] { opacity:.45; cursor:default; }
         #mediaHealthPage .mh-logbar { display:flex; flex-wrap:wrap; gap:.8em 1.2em; align-items:flex-end; margin-bottom:.8em; }
         #mediaHealthPage .mh-logbar .mh-field, #mediaHealthPage .mh-logbar .mh-check { margin:0; }
-        #mediaHealthPage textarea#mhLogText { width:100%; box-sizing:border-box; font-family:monospace; font-size:.85em; white-space:pre; background:rgba(128,128,128,.05); color:inherit; border:1px solid var(--mh-line); border-radius:8px; padding:.6em; }
+        #mediaHealthPage textarea#mhLogText, #mediaHealthPage textarea#mhReportText { width:100%; box-sizing:border-box; font-family:monospace; font-size:.85em; white-space:pre; background:rgba(128,128,128,.05); color:inherit; border:1px solid var(--mh-line); border-radius:8px; padding:.6em; }
         #mediaHealthPage .mh-scroll { max-height: 30em; overflow-y: auto; }
         #mediaHealthPage .mh-path { opacity: .65; font-size: .88em; word-break: break-all; }
         #mediaHealthPage .mh-ignored { opacity: .5; }
@@ -55,6 +55,7 @@
         <button type="button" class="mh-tab" data-tab="updates" aria-selected="false">Updates</button>
         <button type="button" class="mh-tab" data-tab="backups" aria-selected="false">Backups</button>
         <button type="button" class="mh-tab" data-tab="logs" aria-selected="false">Logs</button>
+        <button type="button" class="mh-tab" data-tab="report" aria-selected="false">Report a file</button>
       </div>
       <div class="mh-panel mh-active" data-panel="problems">
         <label class="mh-check"><input type="checkbox" id="mhShowIgnored"> Show findings marked as fine</label>
@@ -93,6 +94,20 @@
         </div>
         <div class="mh-status" id="mhCleanText"></div>
         <div id="mhCleanList"></div>
+      </div>
+      <div class="mh-panel" data-panel="report">
+        <p class="mh-help">A file that has a problem MediaHealth didn't list, or one it listed that plays fine? This makes a text with what Emby, MediaHealth and ffprobe say about that one file, to paste into the MediaHealth thread on the Emby forum. Nothing is sent anywhere: you copy the text and post it yourself.</p>
+        <div class="mh-field"><label for="mhReportPath">The file's path</label><input type="text" id="mhReportPath" placeholder="As Emby shows it under the item's Media Info"></div>
+        <div class="mh-field"><label for="mhReportNote">What is wrong with it</label><input type="text" id="mhReportNote" placeholder="For example: stops playing after 6 minutes on every player"></div>
+        <label class="mh-check"><input type="checkbox" id="mhReportScrub" checked> Remove names: folder names, the file name, titles, ids, server and user names become stand-ins like "folder2" and "title"</label>
+        <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">The year, episode number and size words in the names stay, because the checks go by them. Read the text before you post it.</div>
+        <div class="mh-buttons">
+          <button is="emby-button" type="button" class="mh-btn mh-primary" id="mhReportMake">Make the report</button>
+          <button is="emby-button" type="button" class="mh-btn" id="mhReportCopy" disabled>Copy</button>
+          <button is="emby-button" type="button" class="mh-btn" id="mhReportDownload" disabled>Download</button>
+          <span class="mh-help" id="mhReportSaid"></span>
+        </div>
+        <textarea id="mhReportText" rows="24" readonly spellcheck="false"></textarea>
       </div>
       <div class="mh-panel" data-panel="logs">
         <p class="mh-help">Each check and each fix run writes its own log. The newest is shown first.</p>

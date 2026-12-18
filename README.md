@@ -129,3 +129,7 @@ that is fixed and restored.
 - A show whose folder has no year in its name ("Shows\The Middle" matched as Malcolm in the Middle) is now held against Emby's title for the show, and gets a suggested match.
 - A show's wrong match is listed once, on the show's first episode, not on every episode.
 - Wrong matches and episode numbering problems are listed at the start of a run for every file Emby has, also for files the check has not read yet.
+
+## 0.2.15
+
+- **Report a file** tab: for a file with a problem MediaHealth didn't list (or a false alarm). Paste the file's path, say what is wrong, and it makes a text with what Emby, MediaHealth and ffprobe say about that one file, to post on the forum. "Remove names" replaces folder names, the file name, titles, ids, server and user names by stand-ins; the year, episode number and size words stay. Nothing is sent anywhere by the plugin.

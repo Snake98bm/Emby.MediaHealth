@@ -51,6 +51,28 @@ namespace Emby.MediaHealth
         public string Kind { get; set; }
     }
 
+    [Route("/MediaHealth/Report", "POST", Summary = "Text about one file for a forum post: what Emby, MediaHealth and ffprobe say about it", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class MakeReport : IReturn<ReportDto>
+    {
+        /// <summary>The file's path as Emby shows it.</summary>
+        public string Path { get; set; }
+
+        /// <summary>What the person saw that MediaHealth didn't list.</summary>
+        public string Note { get; set; }
+
+        /// <summary>Replace folder names, the file name, titles, server and user names by stand-ins.</summary>
+        public bool Scrub { get; set; }
+    }
+
+    public class ReportDto
+    {
+        public string Text { get; set; }
+
+        /// <summary>Why no report was made.</summary>
+        public string Problem { get; set; }
+    }
+
     [Route("/MediaHealth/Schedule", "GET", Summary = "When the check starts", IsHidden = true)]
     [Authenticated(Roles = "Admin")]
     public class GetSchedule : IReturn<ScheduleDto>
@@ -265,10 +287,80 @@ namespace Emby.MediaHealth
 
         private readonly MediaBrowser.Controller.Library.ILibraryManager _library;
 
-        public Api(ITaskManager tasks, MediaBrowser.Controller.Library.ILibraryManager library)
+        private readonly MediaBrowser.Controller.MediaEncoding.IFfmpegManager _ffmpeg;
+        private readonly MediaBrowser.Common.IApplicationHost _host;
+
+        public Api(ITaskManager tasks, MediaBrowser.Controller.Library.ILibraryManager library,
+            MediaBrowser.Controller.MediaEncoding.IFfmpegManager ffmpeg, MediaBrowser.Common.IApplicationHost host)
         {
             _tasks = tasks;
             _library = library;
+            _ffmpeg = ffmpeg;
+            _host = host;
+        }
+
+        /// <summary>
+        /// A report on one file for the forum: only a file Emby lists, so the route can't be used to read about
+        /// other files on the server. Runs ffprobe once (it opens the file's header, no full read).
+        /// </summary>
+        public async System.Threading.Tasks.Task<object> Post(MakeReport request)
+        {
+            var path = (request.Path ?? "").Trim().Trim('"');
+            if (path.Length == 0) return new ReportDto { Problem = "Paste the file's path first. Emby shows it under the item's Media Info." };
+            var item = _library.FindByPath(path, false);
+            if (item == null) return new ReportDto { Problem = "Emby has no item with this path. Copy the path from the item's Media Info in Emby, or from a line on the Problems tab." };
+            path = item.Path ?? path;
+            var cfg = Plugin.Configuration;
+            var input = new FileReport.Input
+            {
+                Note = request.Note,
+                PluginVersion = Plugin.VersionText,
+                EmbyVersion = _host.ApplicationVersion?.ToString(),
+                System = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
+                Path = path
+            };
+            input.Settings.Add($"KeepChecksums {cfg.KeepChecksums}, DecodeTests {cfg.DecodeTests}, ZeroSampleStepMiB {cfg.ZeroSampleStepMiB}, MaxReadMBps {cfg.MaxReadMBps}, SilentBelowDb {cfg.SilentBelowDb}, RecheckDays {cfg.RecheckDays}");
+            try
+            {
+                var info = new System.IO.FileInfo(path);
+                input.File = info.Exists ? $"{info.Length:N0} bytes, changed {info.LastWriteTimeUtc:yyyy-MM-dd HH:mm} UTC" : "The file isn't there (or its drive or share can't be reached).";
+            }
+            catch (Exception ex) { input.File = "Can't be read: " + ex.Message; }
+
+            var named = item is MediaBrowser.Controller.Entities.TV.Episode ep ? (MediaBrowser.Controller.Entities.BaseItem)ep.Series : item;
+            input.Names.AddRange(new[] { item.Name, item.OriginalTitle, named?.Name, named?.OriginalTitle, named?.SortName });
+            input.Emby.Add($"{item.GetType().Name}: {item.Name}" + (item.ProductionYear > 0 ? $" ({item.ProductionYear})" : ""));
+            if (item is MediaBrowser.Controller.Entities.TV.Episode episode)
+                input.Emby.Add($"Show: {named?.Name}" + (named?.ProductionYear > 0 ? $" ({named.ProductionYear})" : "") + $", season {episode.ParentIndexNumber}, episode {episode.IndexNumber}" + (episode.IndexNumberEnd.HasValue ? $"-{episode.IndexNumberEnd}" : ""));
+            if (named?.ProviderIds != null && named.ProviderIds.Count > 0 && !request.Scrub)
+                input.Emby.Add("Ids: " + string.Join(", ", named.ProviderIds.Select(kv => kv.Key + " " + kv.Value)));
+            input.Emby.Add($"Container {item.Container}, {item.Width}x{item.Height}, " + (item.RunTimeTicks.HasValue ? $"{TimeSpan.FromTicks(item.RunTimeTicks.Value):hh\\:mm\\:ss}" : "no length")
+                + (item is MediaBrowser.Controller.Entities.Video v && v.Video3DFormat.HasValue ? $", 3D {v.Video3DFormat}" : ""));
+
+            var state = Plugin.State.Load();
+            if (state.Results.TryGetValue(path, out var r))
+            {
+                input.Record.Add(r.CheckedUtc == default(DateTime) ? "Not read yet; listed from what Emby says." : $"Checked {r.CheckedUtc:yyyy-MM-dd HH:mm} UTC, length {r.DurationSeconds:0.#} s, {r.Video}");
+                input.Record.Add(r.Hash != null ? "Checksum on record: yes" : "Checksum on record: no");
+                if (r.Stamp != null) input.Record.Add($"Size when checked: {r.Stamp.Size:N0} bytes");
+                if (r.Issues.Count == 0) input.Record.Add("Findings: none");
+                foreach (var issue in r.Issues)
+                    input.Record.Add($"Finding {issue.Kind}{(state.IsIgnored(path, issue.Kind) ? " (marked as fine)" : "")}: {issue.Detail}");
+            }
+            if (state.Backups.Any(b => string.Equals(b.OriginalPath, path, StringComparison.OrdinalIgnoreCase))) input.Record.Add("MediaHealth has a backup of it: it was fixed before.");
+
+            try
+            {
+                using (var limit = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(90)))
+                {
+                    var probe = await FfmpegRunner.FromEmby(_ffmpeg).RunFfprobe(new List<string> { "-v", "error", "-show_format", "-show_streams", "-of", "json", path }, limit.Token).ConfigureAwait(false);
+                    input.Ffprobe = (probe.StdOut ?? "") + (string.IsNullOrWhiteSpace(probe.StdErr) ? "" : Environment.NewLine + "ffprobe said: " + probe.StdErr.Trim());
+                    if (input.Ffprobe.Length > 60000) input.Ffprobe = input.Ffprobe.Substring(0, 60000) + Environment.NewLine + "… (cut)";
+                }
+            }
+            catch (OperationCanceledException) { input.Ffprobe = "ffprobe didn't answer within 90 seconds."; }
+            catch (Exception ex) { input.Ffprobe = "ffprobe couldn't be run: " + ex.Message; }
+            return new ReportDto { Text = FileReport.Build(input, request.Scrub) };
         }
 
         private CleanupJob Cleanup => Plugin.Cleanup(() => _library.GetVirtualFolders().SelectMany(f => f.Locations ?? new string[0]).ToList());

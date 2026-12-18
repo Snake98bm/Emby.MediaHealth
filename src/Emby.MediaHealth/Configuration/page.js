@@ -405,6 +405,26 @@ define(['loading'], function (loading) {
         });
         ['mhLogPick', 'mhLogShow', 'mhLogHideDetails'].forEach(function (id) { el(id).addEventListener('change', loadLog); });
         el('mhLogReload').addEventListener('click', loadLog);
+        function reportReady(on) { el('mhReportCopy').disabled = el('mhReportDownload').disabled = !on; }
+        el('mhReportMake').addEventListener('click', function () {
+            el('mhReportSaid').textContent = 'Working…';
+            reportReady(false);
+            post('MediaHealth/Report', { Path: el('mhReportPath').value, Note: el('mhReportNote').value, Scrub: el('mhReportScrub').checked }).then(function (r) {
+                el('mhReportText').value = r.Text || '';
+                el('mhReportSaid').textContent = r.Problem || (el('mhReportScrub').checked ? 'Names removed. Read it through before you post it.' : 'Names are in it.');
+                reportReady(!!r.Text);
+            }, function () { el('mhReportSaid').textContent = 'Could not make the report.'; });
+        });
+        el('mhReportCopy').addEventListener('click', function () {
+            copyText(el('mhReportText').value).then(function () { el('mhReportSaid').textContent = 'Copied.'; }, function () { el('mhReportSaid').textContent = 'Could not copy: select the text and press Ctrl+C.'; });
+        });
+        el('mhReportDownload').addEventListener('click', function () {
+            var url = URL.createObjectURL(new Blob([el('mhReportText').value], { type: 'text/plain' }));
+            var a = document.createElement('a');
+            a.href = url; a.download = 'MediaHealth-report.txt';
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        });
         el('mhCleanLook').addEventListener('click', function () { cleanTicks = {}; post('MediaHealth/CleanBackups', {}).then(drawClean); });
         el('mhCleanDelete').addEventListener('click', function () {
             var paths = cleanTicked();
