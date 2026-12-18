@@ -133,3 +133,9 @@ that is fixed and restored.
 ## 0.2.15
 
 - **Report a file** tab: for a file with a problem MediaHealth didn't list (or a false alarm). Paste the file's path, say what is wrong, and it makes a text with what Emby, MediaHealth and ffprobe say about that one file, to post on the forum. "Remove names" replaces folder names, the file name, titles, ids, server and user names by stand-ins; the year, episode number and size words stay. Nothing is sent anywhere by the plugin.
+
+## 0.2.16
+
+- **Deep check** (Settings tab, off by default): decodes each film from start to end, once per file, to find damage in the middle that the start and end tests can't see. Two levels: **Keyframes only** (light on the processor, the disk sets the pace: about 2 to 4 minutes for a 1080p film) and **Full decode** (every picture and all sound: about 10 minutes for a 1080p film, about 50 for 4K). It keeps to the read speed limit, works at low priority, and stands still while anyone is watching, carrying on from where it stopped. Findings are listed only, with roughly how far into the film the first error is.
+- The deep check also lists a film whose picture stops long before its sound does.
+- A time limit per file for the deep check (180 minutes as installed); a file that runs into it is listed as "ran out of time", not as damaged.

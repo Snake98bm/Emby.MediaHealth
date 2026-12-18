@@ -144,6 +144,19 @@
           <label class="mh-check"><input type="checkbox" name="KeepChecksums"> Keep a checksum of every file to catch bit rot</label>
           <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">The first check reads each file in full (at the speed limit) and saves its checksum. When a file's size and date haven't changed, later checks only re-read it and compare the checksum, with no decode tests. Off: only a sample of each file is read.</div>
           <label class="mh-check"><input type="checkbox" name="DecodeTests"> Test that the first seconds and the last 20 seconds play</label>
+          <div class="mh-field"><label>Deep check (looks inside the whole film)</label>
+            <select name="DeepCheck"><option value="">Off</option><option value="Keyframes">Keyframes only</option><option value="Full">Full decode</option></select>
+            <div class="mh-help">
+              The normal check reads every file and test-plays its first seconds and its last 20 seconds. That finds a film that won't start, is cut short or has dead blocks in it, but not one that breaks up or freezes somewhere in the middle. The deep check decodes each film from start to end, once per file, and lists what the decoder trips over, with roughly how far in. It only lists: nothing is changed.
+              <ul style="margin:.5em 0 .5em 1.2em;padding:0">
+                <li><b>Off</b> (as installed): no extra load.</li>
+                <li><b>Keyframes only</b> (light on the processor, heavy on the disk): reads the whole file once more and decodes only the pictures a player can jump to, one every few seconds. About 2 to 4 minutes for a 1080p film and about 9 for a 4K film at a 30 MB/s read limit; the disk sets the pace, not the processor. In our test it flagged the same damaged files as the full decode.</li>
+                <li><b>Full decode</b> (heavy on the processor and the disk): decodes every picture and all sound, as if the film were played at top speed, on all processor cores. About 9 to 11 minutes for a 1080p film and about 50 for a 4K film; for a large library that is weeks, where keyframes only is days. It reports more detail on a damaged file and can catch damage that sits only between keyframes.</li>
+              </ul>
+              Both work at low priority, keep to the read speed limit above, and stand still while anyone is watching (when that is ticked), carrying on from where they stopped. The times were measured on a 6-core PC without graphics-card decoding; yours will differ. Choosing a level starts with the files not yet deep-checked at the next run. Going from Keyframes only to Full decode does every file again; going back to Off stops it and keeps what was found.
+            </div>
+          </div>
+          <div class="mh-field"><label>Stop the deep check of one file after (minutes)</label><input type="number" min="0" name="DeepCheckMaxMinutes"><div class="mh-help">A file that takes longer is listed as "ran out of time", not as damaged. Time spent waiting for playback doesn't count. 0 means no limit.</div></div>
           <label class="mh-check"><input type="checkbox" name="ShowInSidebar"> Show MediaHealth in the left menu</label>
           <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">On: MediaHealth is listed in Emby's left menu under Server. Off: open it from the Plugins page. A change shows after you reload the page in the browser (F5).</div>
           <label class="mh-check"><input type="checkbox" name="NotifyOnFindings"> Send a notification when a run finds new problems</label>

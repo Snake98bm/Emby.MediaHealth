@@ -1,0 +1,151 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace Emby.MediaHealth.Core
+{
+    /// <summary>
+    /// The deep check: the whole film is read and decoded once, not just its first and last seconds. "Keyframes" decodes
+    /// only the pictures a player can start from (every few seconds); "Full" decodes every picture and all sound.
+    /// Measured on 12 library files in Dec 2026: keyframes only flagged the same damaged files as the full decode at a
+    /// fifth to a fiftieth of the CPU time, and neither flagged a good file. ffmpeg ends with "success" on a damaged
+    /// file, so what counts is what it wrote, not its exit code.
+    /// </summary>
+    public static class DeepCheck
+    {
+        public const string Off = "";
+        public const string Keyframes = "Keyframes";
+        public const string Full = "Full";
+
+        /// <summary>0 off, 1 keyframes only, 2 full decode.</summary>
+        public static int Level(string setting) =>
+            string.Equals(setting, Full, StringComparison.OrdinalIgnoreCase) ? 2
+            : string.Equals(setting, Keyframes, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+
+        public static string Name(int level) => level >= 2 ? Full : level == 1 ? Keyframes : Off;
+
+        public static string Words(int level) => level >= 2 ? "full decode" : "keyframes only";
+
+        /// <summary>A file is deep-checked once per level: again only when a deeper level is asked for than it had.</summary>
+        public static bool Wanted(string setting, string had) => Level(setting) > Level(had);
+
+        public static bool IsDeepKind(string kind) => kind == Kinds.DeepErrors || kind == Kinds.PictureEndsEarly || kind == Kinds.DeepTimeout;
+
+        /// <param name="from">Seconds into the file to carry on from (after a pause for playback); 0 for the start.</param>
+        public static List<string> Args(string path, int level, double from, IList<string> readCap)
+        {
+            var args = new List<string> { "-nostdin", "-hide_banner", "-loglevel", "error" };
+            if (level < 2) { args.Add("-skip_frame"); args.Add("nokey"); }
+            if (from >= 1) { args.Add("-ss"); args.Add(from.ToString("0.00", CultureInfo.InvariantCulture)); }
+            if (readCap != null) args.AddRange(readCap);
+            args.AddRange(new[] { "-i", path, "-map", "0:v:0" });
+            if (level >= 2) { args.Add("-map"); args.Add("0:a?"); }
+            args.AddRange(new[] { "-sn", "-dn", "-f", "null", "-progress", "pipe:1", "-" });
+            return args;
+        }
+
+        // Not damage: repeats, the plugin's own "lines left out" mark, notes about extra data, and old AVIs whose MP3
+        // sound starts mid-frame or whose first picture is no keyframe (they play).
+        private static readonly Regex Noise = new Regex(
+            @"Last message repeated|SEI type|Application provided invalid|Header missing|first frame is no keyframe|" +
+            @"aist#[^\]]*\] Error submitting packet to decoder|" + ErrorText.LeftOutMark,
+            RegexOptions.Compiled);
+
+        // What a decoder says right after a jump into the middle of a film: only ignored on a part that began with a jump.
+        private static readonly Regex AfterSeek = new Regex(
+            @"co located POCs|reference picture|non-existing PPS|no frame!|missing picture|Could not find ref|mmco: unref",
+            RegexOptions.Compiled);
+
+        public static bool IsError(string line, bool afterSeek)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return false;
+            if (Noise.IsMatch(line)) return false;
+            return !(afterSeek && AfterSeek.IsMatch(line));
+        }
+
+        private static readonly Regex OutTime = new Regex(@"^out_time_(?:us|ms)=(-?\d+)", RegexOptions.Compiled);
+        private static readonly Regex Frame = new Regex(@"^frame=\s*(\d+)", RegexOptions.Compiled);
+        private static readonly Regex Position = new Regex(@"\bpos (\d+)", RegexOptions.Compiled);
+
+        /// <summary>Seconds of picture written so far, from one line of ffmpeg's -progress output; null for other lines.</summary>
+        public static double? ProgressSeconds(string line)
+        {
+            var m = OutTime.Match(line ?? "");
+            // Both keys are in microseconds (out_time_ms is misnamed in ffmpeg).
+            return m.Success && long.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var us) ? us / 1000000.0 : (double?)null;
+        }
+
+        public static long? ProgressFrames(string line)
+        {
+            var m = Frame.Match(line ?? "");
+            return m.Success && long.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var f) ? f : (long?)null;
+        }
+
+        /// <summary>
+        /// ffmpeg names the damaged spot by its place in the file ("pos 1806767393"), not by time. The time is worked
+        /// out from how far into the file that is: close for most films, rough where the bitrate swings a lot.
+        /// </summary>
+        public static double? RoughTime(string line, long size, double duration)
+        {
+            var m = Position.Match(line ?? "");
+            if (!m.Success || size <= 0 || duration <= 0) return null;
+            if (!long.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pos) || pos <= 0 || pos > size) return null;
+            return duration * pos / size;
+        }
+
+        public sealed class Outcome
+        {
+            public int Level;
+            /// <summary>The first error lines, in order (a handful are kept).</summary>
+            public List<string> Errors = new List<string>();
+            public int ErrorCount;
+            public long Frames;
+            /// <summary>Where the last decoded picture was, in seconds from the start.</summary>
+            public double PictureEnd;
+            public int ExitCode;
+            /// <summary>Stopped at the time limit, this far into the film.</summary>
+            public bool TimedOut;
+            public double LimitMinutes;
+        }
+
+        /// <param name="soundEnd">Where the sound ends, when the file says; null when it doesn't.</param>
+        /// <param name="tailListed">The file already has a "sound runs on after the picture" finding: not said twice.</param>
+        public static List<Issue> Judge(Outcome o, long size, double duration, double? soundEnd, bool tailListed)
+        {
+            var issues = new List<Issue>();
+            var mode = Words(o.Level);
+            if (o.TimedOut)
+            {
+                issues.Add(new Issue(Kinds.DeepTimeout,
+                    $"deep check ({mode}) stopped at its {o.LimitMinutes:0}-minute limit, {AudioTail.Clock(o.PictureEnd)} into {AudioTail.Clock(duration)}" +
+                    (o.ErrorCount > 0 ? $"; {o.ErrorCount} error lines up to there" : "; no errors up to there")));
+            }
+            if (o.ErrorCount > 0 || (!o.TimedOut && (o.Frames == 0 || o.ExitCode != 0)))
+            {
+                var detail = $"deep check ({mode}): ";
+                if (o.ErrorCount > 0)
+                {
+                    detail += o.ErrorCount == 1 ? "1 error line" : o.ErrorCount + " error lines";
+                    var at = o.Errors.Select(e => RoughTime(e, size, duration)).FirstOrDefault(t => t.HasValue);
+                    if (at.HasValue) detail += $", the first about {AudioTail.Clock(at.Value)} in";
+                    detail += ": " + string.Join("; ", o.Errors.Take(3));
+                }
+                else detail += o.Frames == 0 ? $"no picture could be decoded (exit {o.ExitCode})" : $"ffmpeg gave up with exit {o.ExitCode} after {AudioTail.Clock(o.PictureEnd)}";
+                if (detail.Length > 400) detail = detail.Substring(0, 400);
+                issues.Add(new Issue(Kinds.DeepErrors, detail));
+            }
+            // The picture stops long before the sound does and no error says so (two M*A*S*H episodes in the Dec 2026
+            // test: picture to 25:30, sound to 51:00, the file listing its picture as full length).
+            if (!o.TimedOut && !tailListed && o.Frames > 0 && soundEnd.HasValue)
+            {
+                var missing = soundEnd.Value - o.PictureEnd;
+                if (missing > Math.Max(60, soundEnd.Value * 0.02))
+                    issues.Add(new Issue(Kinds.PictureEndsEarly,
+                        $"deep check ({mode}): the last picture is at {AudioTail.Clock(o.PictureEnd)}, but the sound runs to {AudioTail.Clock(soundEnd.Value)}"));
+            }
+            return issues;
+        }
+    }
+}

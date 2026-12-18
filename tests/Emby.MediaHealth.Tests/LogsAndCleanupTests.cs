@@ -241,4 +241,87 @@ public class LogsAndCleanupTests
         Assert.Contains("stops after 6 minutes", text);
         Assert.Contains(@"\\server\", text);
     }
+
+    [Fact]
+    public void Deep_check_levels_and_once_per_level()
+    {
+        Assert.Equal(0, DeepCheck.Level(""));
+        Assert.Equal(0, DeepCheck.Level(null));
+        Assert.Equal(1, DeepCheck.Level("keyframes"));
+        Assert.Equal(2, DeepCheck.Level("Full"));
+        Assert.False(DeepCheck.Wanted("", null));
+        Assert.True(DeepCheck.Wanted("Keyframes", null));
+        Assert.False(DeepCheck.Wanted("Keyframes", "Keyframes"));
+        Assert.False(DeepCheck.Wanted("Keyframes", "Full"));
+        Assert.True(DeepCheck.Wanted("Full", "Keyframes"));
+        Assert.False(DeepCheck.Wanted("", "Full"));
+    }
+
+    [Fact]
+    public void Deep_check_arguments()
+    {
+        var key = DeepCheck.Args("a.mkv", 1, 0, new List<string> { "-readrate", "12" });
+        Assert.Contains("-skip_frame", key);
+        Assert.DoesNotContain("-ss", key);
+        Assert.DoesNotContain("0:a?", key);
+        Assert.True(key.IndexOf("-readrate") < key.IndexOf("-i"));
+        var full = DeepCheck.Args("a.mkv", 2, 125.5, null);
+        Assert.DoesNotContain("-skip_frame", full);
+        Assert.Contains("0:a?", full);
+        Assert.Equal("125.50", full[full.IndexOf("-ss") + 1]);
+        Assert.True(full.IndexOf("-ss") < full.IndexOf("-i"));
+    }
+
+    [Fact]
+    public void Deep_check_error_lines()
+    {
+        Assert.True(DeepCheck.IsError("[h264 @ 0x55] error while decoding MB 72 42, bytestream -5", false));
+        Assert.True(DeepCheck.IsError("[matroska,webm @ 0x1] 0x00 at pos 1806767393 (0x6bb13ae1) invalid as first byte of an EBML number", false));
+        Assert.False(DeepCheck.IsError("    Last message repeated 3 times", false));
+        Assert.False(DeepCheck.IsError("[mp3float @ 0x1] Header missing", false));
+        Assert.False(DeepCheck.IsError("", false));
+        // Normal right after a jump, damage anywhere else.
+        Assert.False(DeepCheck.IsError("[h264 @ 0x55] reference picture missing during reorder", true));
+        Assert.True(DeepCheck.IsError("[h264 @ 0x55] reference picture missing during reorder", false));
+        Assert.Equal(12.5, DeepCheck.ProgressSeconds("out_time_us=12500000"));
+        Assert.Equal(12.5, DeepCheck.ProgressSeconds("out_time_ms=12500000"));
+        Assert.Null(DeepCheck.ProgressSeconds("out_time=00:00:12.500000"));
+        Assert.Equal(301, DeepCheck.ProgressFrames("frame=301"));
+        Assert.Equal(1800, DeepCheck.RoughTime("0x00 at pos 500 invalid", 1000, 3600));
+        Assert.Null(DeepCheck.RoughTime("error while decoding MB 72 42", 1000, 3600));
+        Assert.Null(DeepCheck.RoughTime("at pos 5000", 1000, 3600));
+    }
+
+    [Fact]
+    public void Deep_check_findings()
+    {
+        // The Orville S02E04 in the Dec 2026 test: ffmpeg said "success", the text says otherwise.
+        var bad = new DeepCheck.Outcome { Level = 1, Frames = 900, PictureEnd = 2880, ExitCode = 0, ErrorCount = 4,
+            Errors = { "[matroska,webm @ 0x1] 0x00 at pos 1806767393 invalid as first byte of an EBML number", "[h264 @ 0x2] error while decoding MB 72 42" } };
+        var issue = Assert.Single(DeepCheck.Judge(bad, 1932735283, 2880, 2880, false));
+        Assert.Equal(Kinds.DeepErrors, issue.Kind);
+        Assert.Contains("keyframes only", issue.Detail);
+        Assert.Contains("4 error lines", issue.Detail);
+        Assert.Contains("the first about 0:44:52 in", issue.Detail);
+
+        Assert.Empty(DeepCheck.Judge(new DeepCheck.Outcome { Level = 2, Frames = 5000, PictureEnd = 2879 }, 1000, 2880, 2880, false));
+
+        // M*A*S*H 4x06: no error line, picture to 25:30 of 51:00.
+        var half = new DeepCheck.Outcome { Level = 2, Frames = 36000, PictureEnd = 1530 };
+        Assert.Equal(Kinds.PictureEndsEarly, Assert.Single(DeepCheck.Judge(half, 1000, 3060, 3060, false)).Kind);
+        Assert.Empty(DeepCheck.Judge(half, 1000, 3060, 3060, true));
+        Assert.Empty(DeepCheck.Judge(half, 1000, 3060, null, false));
+        // Credits music a little past the last picture is no finding.
+        Assert.Empty(DeepCheck.Judge(new DeepCheck.Outcome { Level = 1, Frames = 10, PictureEnd = 3020 }, 1000, 3060, 3060, false));
+
+        var nothing = new DeepCheck.Outcome { Level = 2, Frames = 0, ExitCode = 1 };
+        Assert.Contains("no picture could be decoded", Assert.Single(DeepCheck.Judge(nothing, 1000, 3060, null, false)).Detail);
+
+        var slow = new DeepCheck.Outcome { Level = 2, Frames = 100, PictureEnd = 600, TimedOut = true, LimitMinutes = 180 };
+        var late = Assert.Single(DeepCheck.Judge(slow, 1000, 7000, 7000, false));
+        Assert.Equal(Kinds.DeepTimeout, late.Kind);
+        Assert.Contains("180-minute limit", late.Detail);
+        Assert.True(DeepCheck.IsDeepKind(late.Kind));
+        Assert.NotEqual(Kinds.DeepErrors, Kinds.Title(Kinds.DeepErrors));
+    }
 }

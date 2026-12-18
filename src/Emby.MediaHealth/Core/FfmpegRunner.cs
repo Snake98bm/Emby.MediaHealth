@@ -107,6 +107,13 @@ namespace Emby.MediaHealth.Core
         public Task<ProcessResult> RunFfmpeg(IList<string> args, CancellationToken ct, string workingDirectory = null) =>
             Run(_ffmpegPath(), args, ct, workingDirectory);
 
+        /// <summary>
+        /// For a long run that may be stopped part-way: every line ffmpeg writes is handed over as it comes (from
+        /// other threads), so what it said up to a stop isn't lost.
+        /// </summary>
+        public Task<ProcessResult> RunFfmpeg(IList<string> args, CancellationToken ct, Action<string> onOut, Action<string> onError) =>
+            Run(_ffmpegPath(), args, ct, null, onOut, onError);
+
         public Task<ProcessResult> RunFfprobe(IList<string> args, CancellationToken ct) => Run(_ffprobePath(), args, ct, null);
 
         /// <summary>
@@ -148,7 +155,7 @@ namespace Emby.MediaHealth.Core
             }
         }
 
-        private async Task<ProcessResult> Run(string exe, IList<string> args, CancellationToken ct, string workingDirectory)
+        private async Task<ProcessResult> Run(string exe, IList<string> args, CancellationToken ct, string workingDirectory, Action<string> onOut = null, Action<string> onError = null)
         {
             var psi = new ProcessStartInfo(exe, FfmpegArgs.ToCommandLine(args))
             {
@@ -173,8 +180,13 @@ namespace Emby.MediaHealth.Core
             using (var proc = new Process { StartInfo = psi, EnableRaisingEvents = true })
             {
                 var exited = new TaskCompletionSource<bool>();
-                proc.OutputDataReceived += (s, e) => { if (e.Data != null) stdout.AppendLine(e.Data); };
-                proc.ErrorDataReceived += (s, e) => { stderr.Add(e.Data); };
+                proc.OutputDataReceived += (s, e) =>
+                {
+                    if (e.Data == null) return;
+                    // A listener takes the lines itself: hours of progress lines are not kept in memory.
+                    if (onOut != null) onOut(e.Data); else stdout.AppendLine(e.Data);
+                };
+                proc.ErrorDataReceived += (s, e) => { stderr.Add(e.Data); if (e.Data != null) onError?.Invoke(e.Data); };
                 proc.Exited += (s, e) => exited.TrySetResult(true);
 
                 // A program or working folder the system can't use: a failure with the reason, not an error that stops the video.

@@ -319,7 +319,7 @@ namespace Emby.MediaHealth
                 System = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
                 Path = path
             };
-            input.Settings.Add($"KeepChecksums {cfg.KeepChecksums}, DecodeTests {cfg.DecodeTests}, ZeroSampleStepMiB {cfg.ZeroSampleStepMiB}, MaxReadMBps {cfg.MaxReadMBps}, SilentBelowDb {cfg.SilentBelowDb}, RecheckDays {cfg.RecheckDays}");
+            input.Settings.Add($"KeepChecksums {cfg.KeepChecksums}, DecodeTests {cfg.DecodeTests}, ZeroSampleStepMiB {cfg.ZeroSampleStepMiB}, MaxReadMBps {cfg.MaxReadMBps}, SilentBelowDb {cfg.SilentBelowDb}, RecheckDays {cfg.RecheckDays}, DeepCheck {(string.IsNullOrEmpty(cfg.DeepCheck) ? "Off" : cfg.DeepCheck)}");
             try
             {
                 var info = new System.IO.FileInfo(path);

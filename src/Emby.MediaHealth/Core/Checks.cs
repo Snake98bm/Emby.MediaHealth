@@ -46,6 +46,9 @@ namespace Emby.MediaHealth.Core
         public const string DecodeStart = "decode_start";
         public const string TruncatedEnd = "truncated_end";
         public const string DecodeErrors = "decode_errors";
+        public const string DeepErrors = "deep_errors";
+        public const string PictureEndsEarly = "picture_ends_early";
+        public const string DeepTimeout = "deep_timeout";
         public const string AudioTailSilent = "audio_tail_silent";
         public const string AudioTailSound = "audio_tail_sound";
         public const string TestTimeout = "test_timeout";
@@ -78,6 +81,12 @@ namespace Emby.MediaHealth.Core
             (DecodeStart, "Start won't play", "Replace the file, or try a remux (ffmpeg -c copy)."),
             (TruncatedEnd, "End won't play (likely cut short)", "Play the last minutes. Replace the file if the end is missing."),
             (DecodeErrors, "Picture errors near start or end", "Watch that spot. Replace the file if it glitches."),
+            (DeepErrors, "Deep check: damage inside the film",
+                "The deep check decoded the film from start to end and the decoder reported errors on the way. Play it around the time on the line (the time is worked out from the place in the file, so look a minute either side). If the picture breaks up, freezes or stops there, replace the file. If it plays fine, mark it as fine."),
+            (PictureEndsEarly, "Deep check: the picture stops long before the sound",
+                "The film has no picture from the time on the line onwards, though the sound carries on. Play it from there. If the screen goes black or freezes, replace the file."),
+            (DeepTimeout, "Deep check: ran out of time on this file (not a sign of damage)",
+                "The deep check stopped at its time limit for one file, so the rest of the film was not looked at. Raise the limit on the Settings tab if you want long or 4K films checked to the end; the file is taken up again when you choose a deeper level."),
             (AudioTailSound, "Sound carries on after the picture ends",
                 "Play the last minutes. If the film isn't over when the picture stops, replace the file. If it is only music over a still picture, mark it as fine."),
             (AudioTailSilent, "Silent sound runs on after the picture ends",
