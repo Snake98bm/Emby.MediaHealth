@@ -79,3 +79,42 @@ public class MatchSuggestionTests
         Assert.Equal(FixWhat.Year, FixRunner.For(Kinds.YearMismatch));
     }
 }
+
+public class OldVideoSizeTests
+{
+    private static readonly Ratio Square = new Ratio(1, 1);
+
+    [Fact]
+    public void Fun_and_Fancy_Free_is_a_video_CD_size_that_plays_narrow()
+    {
+        var issue = Assert.Single(Aspect.Judge(null, null, 344, 288));
+        Assert.Equal(Kinds.DarOdd, issue.Kind);
+        Assert.Contains("old video-CD (PAL) size", issue.Detail);
+        Assert.Contains("10% too narrow", issue.Detail);
+    }
+
+    [Theory]
+    [InlineData(480, 576, "Super-VCD", "38% too narrow")]
+    [InlineData(720, 480, "DVD", "13% too wide")]
+    [InlineData(352, 240, "video-CD", "10% too wide")]
+    public void Old_sizes_with_square_pixels_are_explained(int w, int h, string what, string how)
+    {
+        var note = Aspect.OldVideoSize(w, h, Square);
+        Assert.Contains(what, note);
+        Assert.Contains(how, note);
+    }
+
+    [Theory]
+    [InlineData(640, 480)]
+    [InlineData(1920, 1080)]
+    [InlineData(1280, 544)]
+    [InlineData(720, 304)]
+    public void Square_pixel_sizes_get_no_note(int w, int h) => Assert.Null(Aspect.OldVideoSize(w, h, Square));
+
+    [Fact]
+    public void A_file_that_carries_its_pixel_shape_gets_no_note()
+    {
+        Assert.Null(Aspect.OldVideoSize(720, 480, new Ratio(8, 9)));
+        Assert.Empty(Aspect.Judge(new Ratio(8, 9), null, 720, 480));
+    }
+}

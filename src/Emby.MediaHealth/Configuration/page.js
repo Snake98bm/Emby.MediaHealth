@@ -48,6 +48,7 @@ define(['loading'], function (loading) {
         var updateTimer = null;
         var openState = {};
         var ticks = {};
+        var scrolls = {};
         function el(id) { return view.querySelector('#' + id); }
 
         function draw(r) {
@@ -79,6 +80,8 @@ define(['loading'], function (loading) {
             // by hand stay that way, and so do the ticked boxes.
             Array.prototype.forEach.call(box.querySelectorAll('details[data-kind]'), function (d) {
                 openState[d.getAttribute('data-kind')] = d.open;
+                var sc = d.querySelector('.mh-scroll');
+                if (sc) scrolls[d.getAttribute('data-kind')] = sc.scrollTop;
                 var ticked = ticks[d.getAttribute('data-kind')] = {};
                 Array.prototype.forEach.call(d.querySelectorAll('input[data-path]:checked'), function (c) { ticked[c.getAttribute('data-path')] = true; });
             });
@@ -179,21 +182,26 @@ define(['loading'], function (loading) {
                     matchButton ? h('div', { class: 'mh-buttons' }, [matchButton, h('span', { class: 'mh-help', text: g.MatchNote })]) : null,
                     h('div', { class: 'mh-buttons' }, [fixButton, h('span', { class: 'mh-help', text: g.FixNote || '' })])
                 ]) : null;
+                var listBox = h('div', { class: 'mh-scroll' }, [table]);
                 var open = openState.hasOwnProperty(g.Kind) ? openState[g.Kind] : groups.length <= 3;
                 box.appendChild(h('details', { class: 'mh-group', 'data-kind': g.Kind, open: open }, [
                     h('summary', { text: g.Title + ' (' + g.Items.length + ')' }),
                     h('div', { class: 'mh-fix', text: 'Suggested fix: ' + g.Fix }),
-                    buttons, table
+                    buttons, listBox
                 ]));
+                // A long list scrolls in its own box, and stays where it was scrolled to when the page draws again.
+                if (scrolls[g.Kind]) listBox.scrollTop = scrolls[g.Kind];
             });
             if (window.pageYOffset !== scroll) window.scrollTo(0, scroll);
         }
 
         function drawBackups(backups) {
             var box = el('mhBackups');
+            var was = box.querySelector('.mh-scroll');
+            var top = was ? was.scrollTop : 0;
             box.innerHTML = '';
             if (!backups.length) { box.appendChild(h('p', { text: 'No backups.' })); return; }
-            box.appendChild(h('table', {}, backups.map(function (b) {
+            var list = h('div', { class: 'mh-scroll' }, [h('table', {}, backups.map(function (b) {
                 return h('tr', {}, [
                     h('td', {}, [h('div', { text: b.OriginalPath }), h('div', { class: 'mh-path', text: b.BackupPath })]),
                     h('td', { text: b.Created }),
@@ -202,7 +210,9 @@ define(['loading'], function (loading) {
                         post('MediaHealth/Restore', { Backups: b.BackupPath }).then(draw);
                     } })])
                 ]);
-            })));
+            }))]);
+            box.appendChild(list);
+            list.scrollTop = top;
         }
 
         function refresh() {
@@ -234,8 +244,8 @@ define(['loading'], function (loading) {
         function loadSettings() {
             api().getPluginConfiguration(pluginId).then(function (c) {
                 var f = el('mhSettings');
-                bools.forEach(function (k) { f.querySelector('[name=' + k + ']').checked = !!c[k]; });
-                ints.concat(texts).forEach(function (k) { f.querySelector('[name=' + k + ']').value = c[k] == null ? '' : c[k]; });
+                bools.forEach(function (k) { view.querySelector('[name=' + k + ']').checked = !!c[k]; });
+                ints.concat(texts).forEach(function (k) { view.querySelector('[name=' + k + ']').value = c[k] == null ? '' : c[k]; });
             });
         }
 
@@ -244,16 +254,16 @@ define(['loading'], function (loading) {
             loading.show();
             api().getPluginConfiguration(pluginId).then(function (c) {
                 var f = el('mhSettings');
-                bools.forEach(function (k) { c[k] = f.querySelector('[name=' + k + ']').checked; });
-                ints.forEach(function (k) { c[k] = parseInt(f.querySelector('[name=' + k + ']').value, 10) || 0; });
-                texts.forEach(function (k) { c[k] = f.querySelector('[name=' + k + ']').value; });
+                bools.forEach(function (k) { c[k] = view.querySelector('[name=' + k + ']').checked; });
+                ints.forEach(function (k) { c[k] = parseInt(view.querySelector('[name=' + k + ']').value, 10) || 0; });
+                texts.forEach(function (k) { c[k] = view.querySelector('[name=' + k + ']').value; });
                 return api().updatePluginConfiguration(pluginId, c);
             }).then(function () {
                 loading.hide();
-                el('mhSaved').textContent = 'Saved.';
+                view.querySelectorAll('.mhSavedNote').forEach(function (x) { x.textContent = 'Saved.'; });
             }, function () {
                 loading.hide();
-                el('mhSaved').textContent = 'Could not save.';
+                view.querySelectorAll('.mhSavedNote').forEach(function (x) { x.textContent = 'Could not save.'; });
             });
         });
 

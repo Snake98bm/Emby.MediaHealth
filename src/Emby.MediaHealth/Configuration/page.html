@@ -25,6 +25,7 @@
         #mediaHealthPage .mh-suggest { margin-top:.3em; font-size:.92em; }
         #mediaHealthPage .mh-nfo { white-space:pre-wrap; word-break:break-all; max-height:16em; overflow:auto; margin:.4em 0 0; padding:.5em; background:rgba(0,0,0,.25); font-size:.85em; }
         #mediaHealthPage .mh-btn[disabled] { opacity:.45; cursor:default; }
+        #mediaHealthPage .mh-scroll { max-height: 30em; overflow-y: auto; }
         #mediaHealthPage .mh-path { opacity: .65; font-size: .88em; word-break: break-all; }
         #mediaHealthPage .mh-ignored { opacity: .5; }
         #mediaHealthPage .mh-field { margin: 0 0 1.1em; }
@@ -47,12 +48,29 @@
       <div id="mhFixNow" class="mh-fixnow" style="display:none"></div>
       <div class="mh-tabs" role="tablist">
         <button type="button" class="mh-tab" data-tab="problems" aria-selected="true">Problems</button>
+        <button type="button" class="mh-tab" data-tab="updates" aria-selected="false">Updates</button>
         <button type="button" class="mh-tab" data-tab="backups" aria-selected="false">Backups</button>
         <button type="button" class="mh-tab" data-tab="settings" aria-selected="false">Settings</button>
       </div>
       <div class="mh-panel mh-active" data-panel="problems">
         <label class="mh-check"><input type="checkbox" id="mhShowIgnored"> Show findings marked as fine</label>
         <div id="mhGroups"></div>
+      </div>
+      <div class="mh-panel" data-panel="updates">
+        <p class="mh-help">MediaHealth updates itself from its GitHub releases.</p>
+        <div class="mh-status" id="mhUpdate">Loading…</div>
+        <div class="mh-buttons">
+          <button is="emby-button" type="button" class="mh-btn" id="mhUpdateCheck">Check for updates now</button>
+          <button is="emby-button" type="button" class="mh-btn mh-primary" id="mhUpdateInstall" style="display:none">Install now</button>
+          <a id="mhUpdateNotes" class="button-link" target="_blank" rel="noopener" style="display:none">Release notes</a>
+        </div>
+        <label class="mh-check"><input type="checkbox" name="AutoUpdate" form="mhSettings"> Install updates automatically</label>
+        <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Checks GitHub once a day (5 AM) and puts a newer release in the plugins folder. It starts working when Emby restarts. Off: updates are only installed with Install now.</div>
+        <label class="mh-check"><input type="checkbox" name="RestartForUpdate" form="mhSettings"> Restart Emby after an update is installed</label>
+        <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Only when nothing is playing, recording or running, and only with automatic installs on. It waits up to 4 hours for a quiet moment.</div>
+        <label class="mh-check"><input type="checkbox" name="UpdateToBeta" form="mhSettings"> Update to beta versions</label>
+        <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Beta versions come out before a normal release, with new features first, and may have rough edges. Off: only normal releases are installed. Turning it off again keeps the beta you have until a normal release with a higher number comes out.</div>
+        <button is="emby-button" type="submit" form="mhSettings" class="mh-btn mh-primary">Save</button> <span class="mhSavedNote"></span>
       </div>
       <div class="mh-panel" data-panel="backups">
         <p class="mh-help">Backups of files MediaHealth fixed. Restore puts the original back, and that file is then never fixed again automatically. Backups older than the "Keep backups" setting are deleted at the start of a check run.</p>
@@ -88,20 +106,7 @@
           <div class="mh-field"><label>Backup folder</label><input type="text" name="BackupFolder"></div>
           <div class="mh-field"><label>Keep backups for (days)</label><input type="number" min="0" name="KeepBackupDays"><div class="mh-help">0 means keep them until deleted by hand.</div></div>
           <div class="mh-field"><label>Keep run logs for (days)</label><input type="number" min="1" name="KeepLogDays"></div>
-          <h3>Updates</h3>
-          <div class="mh-status" id="mhUpdate">Loading…</div>
-          <div class="mh-buttons">
-            <button is="emby-button" type="button" class="mh-btn" id="mhUpdateCheck">Check for updates now</button>
-            <button is="emby-button" type="button" class="mh-btn mh-primary" id="mhUpdateInstall" style="display:none">Install now</button>
-            <a id="mhUpdateNotes" class="button-link" target="_blank" rel="noopener" style="display:none">Release notes</a>
-          </div>
-          <label class="mh-check"><input type="checkbox" name="AutoUpdate"> Install updates automatically</label>
-          <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Checks GitHub once a day (5 AM) and puts a newer release in the plugins folder. It starts working when Emby restarts. Off: updates are only installed with Install now.</div>
-          <label class="mh-check"><input type="checkbox" name="RestartForUpdate"> Restart Emby after an update is installed</label>
-          <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Only when nothing is playing, recording or running, and only with automatic installs on. It waits up to 4 hours for a quiet moment.</div>
-          <label class="mh-check"><input type="checkbox" name="UpdateToBeta"> Update to beta versions</label>
-          <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Beta versions come out before a normal release and may have rough edges.</div>
-          <button is="emby-button" type="submit" class="mh-btn mh-primary">Save</button> <span id="mhSaved"></span>
+          <button is="emby-button" type="submit" class="mh-btn mh-primary">Save</button> <span class="mhSavedNote"></span>
         </form>
       </div>
     </div>
