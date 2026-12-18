@@ -21,6 +21,8 @@ namespace Emby.MediaHealth.Core
         Year = 8,
         /// <summary>The folder renamed to Emby's title: from the Fix button only, so not part of <see cref="All"/>.</summary>
         Title = 16,
+        /// <summary>Emby matched to the title the finding suggests: from the Re-match button only.</summary>
+        Match = 32,
         All = PixelShape | SilentTail
     }
 

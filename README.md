@@ -51,6 +51,17 @@ Two fixes rewrite the video, both stream copies with no re-encode:
   renaming back undoes it, and the run log lists every old and new name. Emby is then asked to scan the library.
   Another plugin that remembers files by path (SubTools' backup list, for one) will not know the new names.
 
+- **Wrong match** (button only). For "matched to a title from another year" and "matched to a different title" the
+  plugin asks Emby's own metadata search (the one Identify uses) for the title the file or folder name asks for. An
+  answer with that title and the folder's year is shown on the finding's line as "Suggested match", with a link to
+  look it up. **Re-match ticked files to the suggested match** has Emby match the item to it and fetch its metadata
+  again, as Identify does. No file is renamed.
+
+A fix asked for while a check is running starts at once: the check gives up the file it is reading, does the fix,
+and reads that file again. The line at the top of the page says what is being fixed. A Fix button is greyed out until
+a file in its group is ticked, and it only acts on the ticked files of its own group. An .nfo finding shows the
+file's full path and a **Show contents** button (a browser can't open a file on a share by a link).
+
 Fixes work like SubRemover's rewrites: the fixed copy is written next to the file (`.mediahealth-tmp`), checked
 (same tracks; for a pixel shape the same length and the new shape in both the container and the video header; for a
 trim the whole picture still there), the original is backed up

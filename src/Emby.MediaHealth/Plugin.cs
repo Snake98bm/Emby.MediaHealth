@@ -119,11 +119,24 @@ namespace Emby.MediaHealth
         private Dictionary<string, FixWhat> _fixQueue = new Dictionary<string, FixWhat>(StringComparer.OrdinalIgnoreCase);
         private readonly object _fixLock = new object();
 
+        /// <summary>
+        /// Set by a running check: called when a Fix or Restore click comes in, so the check can stop reading its file
+        /// and do the fix at once.
+        /// </summary>
+        internal volatile Action WorkQueued;
+
         internal void QueueFixes(IEnumerable<KeyValuePair<string, FixWhat>> fixes)
         {
             lock (_fixLock)
                 foreach (var f in fixes)
                     _fixQueue[f.Key] = (_fixQueue.TryGetValue(f.Key, out var had) ? had : FixWhat.None) | f.Value;
+            try { WorkQueued?.Invoke(); } catch (Exception) { }
+        }
+
+        /// <summary>Whether a Fix, Re-match or Restore click is waiting to be done.</summary>
+        internal bool HasQueuedWork
+        {
+            get { lock (_fixLock) return _fixQueue.Count + _restoreQueue.Count > 0; }
         }
 
         internal Dictionary<string, FixWhat> TakeFixes()
@@ -175,6 +188,7 @@ namespace Emby.MediaHealth
         internal void QueueRestores(IEnumerable<string> backupPaths)
         {
             lock (_fixLock) _restoreQueue = _restoreQueue.Concat(backupPaths).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            try { WorkQueued?.Invoke(); } catch (Exception) { }
         }
 
         internal List<string> TakeRestores()

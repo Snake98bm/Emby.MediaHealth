@@ -38,6 +38,9 @@ define(['loading'], function (loading) {
             if (r.FixStatus) status += ' Fixes: ' + r.FixStatus;
             if (r.Message) status = r.Message + ' ' + status;
             el('mhStatus').textContent = status;
+            var now = el('mhFixNow');
+            now.style.display = r.FixNow ? '' : 'none';
+            now.textContent = r.FixNow ? 'Now: ' + r.FixNow : '';
             el('mhRun').disabled = r.Running;
             // Shown only while a check or a fix is running.
             el('mhStop').style.display = r.Running ? '' : 'none';
@@ -74,24 +77,57 @@ define(['loading'], function (loading) {
                     var ignore = h('button', { type: 'button', class: 'mh-btn mh-small', text: f.Ignored ? 'Put back' : 'Mark as fine', onclick: function () {
                         post('MediaHealth/Ignore', { Path: f.Path, Kind: g.Kind, Undo: f.Ignored, IncludeIgnored: el('mhShowIgnored').checked }).then(draw);
                     } });
+                    var extra = [];
+                    if (f.Suggest) {
+                        extra.push(h('div', { class: 'mh-suggest' }, [
+                            'Suggested match: ',
+                            f.SuggestUrl ? h('a', { href: f.SuggestUrl, target: '_blank', rel: 'noopener noreferrer', class: 'button-link', text: f.Suggest }) : h('span', { text: f.Suggest })
+                        ]));
+                    }
+                    if (g.Kind === 'nfo_broken' || g.Kind === 'show_nfo_broken') {
+                        var shown = h('div', { style: 'display:none' });
+                        if (f.NfoPath) extra.push(h('div', { class: 'mh-path', text: f.NfoPath }));
+                        extra.push(h('button', { type: 'button', class: 'mh-btn mh-small', style: 'margin-top:.3em', text: 'Show contents', onclick: function () {
+                            if (shown.style.display === '') { shown.style.display = 'none'; return; }
+                            shown.style.display = '';
+                            shown.textContent = 'Reading…';
+                            getJson('MediaHealth/Nfo', { Path: f.Path, Kind: g.Kind }).then(function (n) {
+                                shown.innerHTML = '';
+                                shown.appendChild(h('div', { class: 'mh-path', text: (n.Path ? n.Path + ' – ' : '') + (n.Note || '') }));
+                                if (n.Text) shown.appendChild(h('pre', { class: 'mh-nfo', text: n.Text }));
+                            }, function () { shown.textContent = 'Could not read it.'; });
+                        } }));
+                        extra.push(shown);
+                    }
                     return h('tr', { class: f.Ignored ? 'mh-ignored' : '' }, [
                         h('td', {}, [tick]),
                         h('td', {}, [itemLink(f), h('div', { class: 'mh-path', text: f.Path + ' (' + f.SizeGiB + ' GiB)' })]),
-                        h('td', { text: f.Detail }),
+                        h('td', {}, [h('div', { text: f.Detail })].concat(extra)),
                         h('td', {}, [ignore])
                     ]);
                 });
                 var table = h('table', {}, rows);
-                var buttons = fixable ? h('div', { class: 'mh-buttons', style: 'padding:0 1em' }, [
-                    h('button', { type: 'button', class: 'mh-btn mh-primary', text: 'Fix ticked files', onclick: function () {
-                        var paths = Array.prototype.map.call(table.querySelectorAll('input[data-path]:checked'), function (c) { return c.getAttribute('data-path'); });
-                        if (!paths.length) return;
-                        post('MediaHealth/Fix', { Paths: paths.join('\n'), Kind: g.Kind }).then(function (r) {
-                            Array.prototype.forEach.call(table.querySelectorAll('input[data-path]:checked'), function (c) { c.checked = false; });
-                            draw(r);
-                        });
-                    } }),
-                    h('span', { class: 'mh-help', text: g.FixNote || '' })
+                function send(action) {
+                    var paths = Array.prototype.map.call(table.querySelectorAll('input[data-path]:checked'), function (c) { return c.getAttribute('data-path'); });
+                    if (!paths.length) return;
+                    post('MediaHealth/Fix', { Paths: paths.join('\n'), Kind: g.Kind, Action: action }).then(function (r) {
+                        Array.prototype.forEach.call(table.querySelectorAll('input[data-path]:checked'), function (c) { c.checked = false; });
+                        draw(r);
+                    });
+                }
+                var fixButton = h('button', { type: 'button', class: 'mh-btn mh-primary', text: g.FixLabel || 'Fix ticked files', onclick: function () { send(''); } });
+                var matchButton = g.MatchNote ? h('button', { type: 'button', class: 'mh-btn mh-primary', text: 'Re-match ticked files to the suggested match', onclick: function () { send('match'); } }) : null;
+                // Nothing ticked, nothing to press.
+                function enable() {
+                    var any = !!table.querySelector('input[data-path]:checked');
+                    fixButton.disabled = !any;
+                    if (matchButton) matchButton.disabled = !any;
+                }
+                table.addEventListener('change', enable);
+                enable();
+                var buttons = fixable ? h('div', { style: 'padding:0 1em' }, [
+                    matchButton ? h('div', { class: 'mh-buttons' }, [matchButton, h('span', { class: 'mh-help', text: g.MatchNote })]) : null,
+                    h('div', { class: 'mh-buttons' }, [fixButton, h('span', { class: 'mh-help', text: g.FixNote || '' })])
                 ]) : null;
                 var open = openState.hasOwnProperty(g.Kind) ? openState[g.Kind] : groups.length <= 3;
                 box.appendChild(h('details', { class: 'mh-group', 'data-kind': g.Kind, open: open }, [
