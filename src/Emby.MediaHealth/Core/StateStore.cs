@@ -60,6 +60,9 @@ namespace Emby.MediaHealth.Core
         public int Fixed { get; set; }
         public int FixFailed { get; set; }
         public int Left { get; set; }
+
+        /// <summary>Files that weren't there while their drive or share looked offline: skipped, nothing recorded.</summary>
+        public int Unreachable { get; set; }
         public bool Stopped { get; set; }
         public string StopReason { get; set; }
         public string LogFile { get; set; }

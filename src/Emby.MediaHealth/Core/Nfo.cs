@@ -45,8 +45,15 @@ namespace Emby.MediaHealth.Core
         }
 
         /// <summary>Null when the file isn't there, is too big to be a metadata file, or reads fine.</summary>
-        public static string FileProblem(string nfo)
+        public static string FileProblem(string nfo) => FileProblem(nfo, out _);
+
+        /// <param name="wasRead">
+        /// false when the file couldn't be opened (in use, no rights, the share dropped out for a moment). That is worth
+        /// listing, but it says nothing about what is in the file, so the fix never takes such a file away.
+        /// </param>
+        public static string FileProblem(string nfo, out bool wasRead)
         {
+            wasRead = true;
             try
             {
                 var info = new FileInfo(nfo);
@@ -55,8 +62,16 @@ namespace Emby.MediaHealth.Core
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
+                wasRead = false;
                 return "it can't be opened: " + ex.Message;
             }
+        }
+
+        /// <summary>Why the file's content is bad, or null: also null when the file couldn't be opened at all.</summary>
+        public static string BadContent(string nfo)
+        {
+            var why = FileProblem(nfo, out var wasRead);
+            return wasRead ? why : null;
         }
 
         /// <summary>Null when the content is fine or not meant as XML at all.</summary>

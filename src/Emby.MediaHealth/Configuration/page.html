@@ -34,6 +34,7 @@
         <h2 style="margin:0">MediaHealth <span id="mhVersion" class="mh-help" style="font-weight:400"></span></h2>
         <div class="mh-buttons">
           <button is="emby-button" type="button" class="mh-btn mh-primary" id="mhRun">Check now</button>
+          <button is="emby-button" type="button" class="mh-btn" id="mhStop" style="display:none">Stop</button>
           <button is="emby-button" type="button" class="mh-btn" id="mhRefresh">Refresh</button>
         </div>
       </div>
@@ -67,6 +68,8 @@
           <label class="mh-check"><input type="checkbox" name="KeepChecksums"> Keep a checksum of every file to catch bit rot</label>
           <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">The first check reads each file in full (at the speed limit) and saves its checksum. When a file's size and date haven't changed, later checks only re-read it and compare the checksum, with no decode tests. Off: only a sample of each file is read.</div>
           <label class="mh-check"><input type="checkbox" name="DecodeTests"> Test that the first seconds and the last 20 seconds play</label>
+          <label class="mh-check"><input type="checkbox" name="ShowInSidebar"> Show MediaHealth in the left menu</label>
+          <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">On: MediaHealth is listed in Emby's left menu under Server. Off: open it from the Plugins page. A change shows after you reload the page in the browser (F5).</div>
           <label class="mh-check"><input type="checkbox" name="NotifyOnFindings"> Send a notification when a run finds new problems</label>
           <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">One message at the end of a check run: the files with problems they didn't have before (the first 10 by name), and fixes that failed. Nothing is sent when a run finds nothing new. It goes through Emby's own notifications: in Emby's Settings → Notifications press Add, pick how you want to be told (email and so on), and tick <b>MediaHealth found problems</b> under Plugins. Until someone ticks it there, nothing is sent.</div>
           <div class="mh-field"><label>Check unchanged files again after (days)</label><input type="number" min="0" name="RecheckDays"><div class="mh-help">Changed files are always checked again in full. Unchanged ones get the checksum compare. 0 means never.</div></div>

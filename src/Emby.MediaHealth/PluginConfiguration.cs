@@ -55,6 +55,9 @@ namespace Emby.MediaHealth
 
         public int KeepLogDays { get; set; } = 30;
 
+        /// <summary>List MediaHealth in Emby's left menu (Server section). Off: it is opened from the Plugins page.</summary>
+        public bool ShowInSidebar { get; set; } = true;
+
         /// <summary>
         /// One notification at the end of a check run that found new problems, through Emby's own notifications
         /// (Settings → Notifications): it goes where the admin ticked the event "MediaHealth found problems".

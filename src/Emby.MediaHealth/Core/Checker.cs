@@ -94,20 +94,42 @@ namespace Emby.MediaHealth.Core
             _json = json;
         }
 
-        public async Task<Probe> ProbeFile(string path, TimeSpan timeout, CancellationToken ct)
+        public async Task<Probe> ProbeFile(string path, TimeSpan timeout, CancellationToken ct) =>
+            (await ProbeOrTimeout(path, timeout, ct).ConfigureAwait(false)).Probe;
+
+        /// <summary>
+        /// ffprobe's answer, and whether it ran out of time instead: a slow or busy disk is not a file that can't be read.
+        /// </summary>
+        public async Task<(Probe Probe, bool TimedOut)> ProbeOrTimeout(string path, TimeSpan timeout, CancellationToken ct)
         {
             var r = await WithTimeout(t => _ffmpeg.RunFfprobe(new List<string> { "-v", "error", "-show_format", "-show_streams", "-of", "json", path }, t), timeout, ct).ConfigureAwait(false);
-            if (r == null) return null;
+            if (r == null) return (null, true);
+            // The tool itself didn't start: that says nothing about this file, so the run must not list it as damaged.
+            if (r.StartFailed) throw new InvalidOperationException(r.StdErr);
             try
             {
                 var p = string.IsNullOrWhiteSpace(r.StdOut) ? null : _json.DeserializeFromString<Probe>(r.StdOut);
                 if (p != null) p.streams = p.streams ?? new List<ProbeStream>();
-                return r.Success && p?.format != null ? p : null;
+                return (r.Success && p?.format != null ? p : null, false);
             }
             catch (Exception)
             {
-                return null;
+                return (null, false);
             }
+        }
+
+        /// <summary>
+        /// Why ffprobe or ffmpeg can't be run at all (a wrong path in Emby's settings, a missing program), or null.
+        /// Asked once before a run: without it every file in the library would be listed as "can't be opened".
+        /// </summary>
+        public async Task<string> ToolsProblem(CancellationToken ct)
+        {
+            var version = new List<string> { "-version" };
+            var probe = await WithTimeout(t => _ffmpeg.RunFfprobe(version, t), TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
+            if (probe != null && probe.StartFailed) return "ffprobe can't be run: " + probe.StdErr;
+            var ffmpeg = await WithTimeout(t => _ffmpeg.RunFfmpeg(version, t), TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
+            if (ffmpeg != null && ffmpeg.StartFailed) return "ffmpeg can't be run: " + ffmpeg.StdErr;
+            return null;
         }
 
         /// <summary>The pixel shape inside the H.264/HEVC stream itself (null for other codecs or none written).</summary>
@@ -140,8 +162,11 @@ namespace Emby.MediaHealth.Core
                 return result;
             }
 
-            var probe = await ProbeFile(path, options.ToolTimeout, ct).ConfigureAwait(false);
-            if (probe == null) Add(new Issue(Kinds.Unreadable, "ffprobe can't read it"));
+            var (probe, probeTimedOut) = await ProbeOrTimeout(path, options.ToolTimeout, ct).ConfigureAwait(false);
+            if (probe == null)
+                Add(probeTimedOut
+                    ? new Issue(Kinds.TestTimeout, "ffprobe took longer than " + AudioTail.Span(options.ToolTimeout.TotalSeconds) + " to open it; the disk may have been busy")
+                    : new Issue(Kinds.Unreadable, "ffprobe can't read it"));
             var video = probe?.MainVideo;
             var duration = probe?.Duration ?? 0;
             result.DurationSeconds = Math.Round(duration, 1);
@@ -171,11 +196,11 @@ namespace Emby.MediaHealth.Core
                     Add(ZeroScan.Judge(ZeroScan.Find(s, size, options.ZeroStepBytes, limiter, ct), size));
             }
 
+            Add(Nfo.Judge(path));
+
             // Many files list a longer length than their picture has because the sound runs on past it (Finding Nemo,
             // Alien in the Dec 2026 scan). That is not a cut-short file: it gets its own finding, and the end test
             // below starts from the picture's own end.
-            Add(Nfo.Judge(path));
-
             TailInfo tail = null;
             if (video != null)
             {

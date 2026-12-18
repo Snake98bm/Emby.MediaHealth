@@ -22,6 +22,12 @@ namespace Emby.MediaHealth
     {
     }
 
+    [Route("/MediaHealth/Stop", "POST", Summary = "Stops a running check or fix", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class StopRun : IReturn<ResultsDto>
+    {
+    }
+
     [Route("/MediaHealth/Fix", "POST", Summary = "Fixes these files", IsHidden = true)]
     [Authenticated(Roles = "Admin")]
     public class StartFix : IReturn<ResultsDto>
@@ -75,6 +81,9 @@ namespace Emby.MediaHealth
         public string Path { get; set; }
         public string Kind { get; set; }
         public bool Undo { get; set; }
+
+        /// <summary>As on the page's "show what I marked as fine" box, so the answer lists the same rows.</summary>
+        public bool IncludeIgnored { get; set; }
     }
 
     public class FindingDto
@@ -138,6 +147,19 @@ namespace Emby.MediaHealth
             return Build(false, $"Check started at {DateTime.Now:HH:mm}.");
         }
 
+        /// <summary>
+        /// Stops the check and the fix task. What was checked so far is kept and the next run carries on from there; a
+        /// fix that was half done leaves the original file as it was (its part-written copy is cleaned up).
+        /// </summary>
+        public object Post(StopRun request)
+        {
+            var running = _tasks.ScheduledTasks
+                .Where(w => (w.ScheduledTask is CheckMediaTask || w.ScheduledTask is FixMediaTask) && w.State != TaskState.Idle).ToList();
+            if (running.Count == 0) return Build(false, "Nothing is running.");
+            foreach (var worker in running) _tasks.Cancel(worker);
+            return Build(false, $"Stopping at {DateTime.Now:HH:mm}: the file being read is left as it is, and what was checked so far is kept.");
+        }
+
         public object Post(StartFix request)
         {
             var paths = Lines(request.Paths);
@@ -164,13 +186,11 @@ namespace Emby.MediaHealth
 
         public object Post(SetIgnored request)
         {
-            if (TaskGate.IsBusy) return Build(false, "Nothing changed: " + TaskGate.BusyMessage + ".");
-            var state = Plugin.State.Load();
             var key = HealthState.IgnoreKey(request.Path ?? "", request.Kind ?? "");
-            state.Ignored.RemoveAll(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
-            if (!request.Undo) state.Ignored.Add(key);
-            Plugin.State.Save(state);
-            return Build(false, request.Undo ? "Back on the list." : "Marked as fine.");
+            Plugin.QueueIgnore(key, request.Undo);
+            // A running check or fix holds the list in memory and saves it itself: the click goes in with its next save.
+            if (!TaskGate.IsBusy) Plugin.SaveState(Plugin.State.Load());
+            return Build(request.IncludeIgnored, request.Undo ? "Back on the list." : "Marked as fine.");
         }
 
         public object Get(GetUpdate request) => UpdateStatus(null);
@@ -212,6 +232,7 @@ namespace Emby.MediaHealth
         internal static bool Fixable(string kind, string path, string video)
         {
             if (kind == Kinds.AudioTailSilent) return TailTrimmer.CannotFix(path) == null;
+            if (kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken || kind == Kinds.YearMismatch || kind == Kinds.TitleMismatch) return true;
             var codec = (video ?? "").Split(' ')[0];
             return SarFixer.CannotFix(path, codec) == null;
         }
@@ -222,6 +243,8 @@ namespace Emby.MediaHealth
         private ResultsDto Build(bool includeIgnored, string message)
         {
             var state = Plugin.State.Load();
+            // Clicks that wait for the running task's next save are shown already.
+            Plugin.ApplyIgnores(state, false);
             var running = IsRunning<CheckMediaTask>();
             var worker = _tasks.ScheduledTasks.FirstOrDefault(w => w.ScheduledTask is CheckMediaTask);
             var status = running

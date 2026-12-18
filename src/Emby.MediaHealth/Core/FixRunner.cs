@@ -15,6 +15,12 @@ namespace Emby.MediaHealth.Core
         None = 0,
         PixelShape = 1,
         SilentTail = 2,
+        /// <summary>An unreadable .nfo: from the Fix button only, so not part of <see cref="All"/>.</summary>
+        Nfo = 4,
+        /// <summary>The folder's year set to Emby's, by renaming: from the Fix button only, so not part of <see cref="All"/>.</summary>
+        Year = 8,
+        /// <summary>The folder renamed to Emby's title: from the Fix button only, so not part of <see cref="All"/>.</summary>
+        Title = 16,
         All = PixelShape | SilentTail
     }
 
@@ -50,6 +56,9 @@ namespace Emby.MediaHealth.Core
         public static FixWhat For(string kind) =>
             kind == Kinds.SarMismatch || kind == Kinds.SarOdd ? FixWhat.PixelShape
             : kind == Kinds.AudioTailSilent ? FixWhat.SilentTail
+            : kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken ? FixWhat.Nfo
+            : kind == Kinds.YearMismatch ? FixWhat.Year
+            : kind == Kinds.TitleMismatch ? FixWhat.Title
             : FixWhat.None;
 
         public static FixWhat For(IEnumerable<Issue> issues) => issues.Aggregate(FixWhat.None, (w, i) => w | For(i.Kind));
