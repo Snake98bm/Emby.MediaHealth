@@ -192,4 +192,25 @@ public class LogsAndCleanupTests
         }
         Assert.Null(Schedule.Of(new[] { daily[0], weekly[0] }));
     }
+
+    [Fact]
+    public void A_show_folder_without_a_year_is_held_against_Embys_title()
+    {
+        var folder = Path.Combine("nas", "Shows", "The Middle");
+        var issue = Metadata.JudgeShowTitle(folder, 2000, "Malcolm in the Middle", null, "Malcolm in the Middle");
+        Assert.Equal(Kinds.TitleMismatch, issue.Kind);
+        Assert.Contains("Malcolm in the Middle (2000)", issue.Detail);
+        Assert.Null(Metadata.JudgeShowTitle(folder, 2009, "The Middle"));
+        Assert.Null(Metadata.JudgeShowTitle(folder + Path.DirectorySeparatorChar, 2009, "Middle, The"));
+        Assert.Null(Metadata.JudgeShowTitle(Path.Combine("nas", "Shows", "Star Trek"), 1966, "Star Trek: The Original Series"));
+        Assert.Null(Metadata.JudgeShowTitle(Path.Combine("nas", "Shows", "The Middle (2009)"), 2000, "Malcolm in the Middle"));   // the year check's job
+        Assert.Null(Metadata.JudgeShowTitle(folder, 2009));
+        // The same answers as SubTools' ShowMatch.
+        string Shows(string name) => Path.Combine("nas", "Shows", name);
+        Assert.Null(Metadata.JudgeShowTitle(Shows("Agents of S.H.I.E.L.D"), 2013, "Marvel's Agents of S.H.I.E.L.D."));
+        Assert.NotNull(Metadata.JudgeShowTitle(Shows("Goofy"), 1921, "Disney Animated Shorts"));
+        Assert.NotNull(Metadata.JudgeShowTitle(Shows("Star Trek Voyager"), 2017, "Star Trek: Discovery"));
+        Assert.NotNull(Metadata.JudgeShowTitle(Shows("Heroes"), 2015, "Heroes Reborn"));
+        Assert.Null(Metadata.JudgeShowTitle(Shows("Heroes"), 2015, "Heroes Reborn", "Heroes"));
+    }
 }

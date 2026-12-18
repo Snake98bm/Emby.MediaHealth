@@ -554,6 +554,48 @@ namespace Emby.MediaHealth.Core
             return new Issue(Kinds.TitleMismatch, $"folder \"{folder}\" but Emby has {names[0]}" + (matchedYear > 0 ? $" ({matchedYear})" : ""));
         }
 
+        /// <summary>
+        /// The same for a show whose folder carries no year ("Shows\The Middle" matched as Malcolm in the Middle,
+        /// Dec 2026): with no year to go by, the show's own folder name is held against Emby's names for the show.
+        /// </summary>
+        public static Issue JudgeShowTitle(string showFolder, int? matchedYear, params string[] matchedNames)
+        {
+            var folder = Path.GetFileName((showFolder ?? "").TrimEnd('\\', '/'));
+            if (string.IsNullOrEmpty(folder) || YearInName.IsMatch(folder)) return null;
+            var names = (matchedNames ?? new string[0]).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
+            var key = ShowKey(folder);
+            if (key.Length == 0 || names.Count == 0) return null;
+            if (names.Select(ShowKey).Any(n => n.Length == 0 || ShowFits(key, n))) return null;
+            return new Issue(Kinds.TitleMismatch, $"show folder \"{folder}\" but Emby has {names[0]}" + (matchedYear > 0 ? $" ({matchedYear})" : ""));
+        }
+
+        // The same rule as SubTools' ShowMatch (Emby.Subremover Finder/Core/ShowMatch.cs), so the two plugins agree on
+        // which shows are matched wrong: the names are the same once case, punctuation, bracketed tags and "The" are
+        // set aside, or the shorter one (two words or more) is found whole inside the longer. Stricter than SameTitle:
+        // "Star Trek Voyager" is not "Star Trek Discovery". On a library with 122 show folders without a year it
+        // listed two, both worth a look (Dec 2026).
+        private static readonly Regex ShowBrackets = new Regex(@"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}", RegexOptions.CultureInvariant);
+        private static readonly Regex ShowTrailingYear = new Regex(@"\s(19|20)\d\d$", RegexOptions.CultureInvariant);
+
+        internal static bool ShowFits(string a, string b)
+        {
+            if (a == b) return true;
+            var shorter = a.Length <= b.Length ? a : b;
+            var longer = a.Length <= b.Length ? b : a;
+            if (shorter.Split(' ').Length < 2) return false;
+            return (" " + longer + " ").Contains(" " + shorter + " ");
+        }
+
+        internal static string ShowKey(string name)
+        {
+            var t = ShowBrackets.Replace(name ?? "", " ").ToLowerInvariant().Replace("&", " and ");
+            t = Regex.Replace(t, "['\u2018\u2019`]", "");
+            t = Regex.Replace(t, @"[^\p{L}\p{N}]+", " ").Trim();
+            t = ShowTrailingYear.Replace(t, "").Trim();
+            if (t.EndsWith(" the", StringComparison.Ordinal)) t = t.Substring(0, t.Length - 4);   // "Middle, The"
+            return t.StartsWith("the ", StringComparison.Ordinal) ? t.Substring(4) : t;
+        }
+
         public static IEnumerable<Issue> Size(long bytes, double durationSeconds, bool hasVideo, string path)
         {
             if (!hasVideo || durationSeconds <= 0) yield break;

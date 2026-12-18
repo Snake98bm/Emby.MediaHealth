@@ -264,6 +264,8 @@ namespace Emby.MediaHealth.ScheduledTasks
             string problem;
             if (title)
             {
+                if (Metadata.FolderYear(path).Year == null)
+                    return "the folder has no year in its name, so it isn't renamed from here. If Emby's match is the wrong one, use Re-match or Identify";
                 if (Metadata.JudgeTitle(path, year, named.Name, named.OriginalTitle, named.SortName) == null)
                     return "there is nothing left to fix: the folder's title and Emby's agree now";
                 var folderYear = Metadata.FolderYear(path).Year;
