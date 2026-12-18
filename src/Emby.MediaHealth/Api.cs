@@ -22,6 +22,12 @@ namespace Emby.MediaHealth
     {
     }
 
+    [Route("/MediaHealth/Stop", "POST", Summary = "Stops a running check or fix", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class StopRun : IReturn<ResultsDto>
+    {
+    }
+
     [Route("/MediaHealth/Fix", "POST", Summary = "Fixes these files", IsHidden = true)]
     [Authenticated(Roles = "Admin")]
     public class StartFix : IReturn<ResultsDto>
@@ -136,6 +142,19 @@ namespace Emby.MediaHealth
         {
             _tasks.QueueIfNotRunning<CheckMediaTask>();
             return Build(false, $"Check started at {DateTime.Now:HH:mm}.");
+        }
+
+        /// <summary>
+        /// Stops the check and the fix task. What was checked so far is kept and the next run carries on from there; a
+        /// fix that was half done leaves the original file as it was (its part-written copy is cleaned up).
+        /// </summary>
+        public object Post(StopRun request)
+        {
+            var running = _tasks.ScheduledTasks
+                .Where(w => (w.ScheduledTask is CheckMediaTask || w.ScheduledTask is FixMediaTask) && w.State != TaskState.Idle).ToList();
+            if (running.Count == 0) return Build(false, "Nothing is running.");
+            foreach (var worker in running) _tasks.Cancel(worker);
+            return Build(false, $"Stopping at {DateTime.Now:HH:mm}: the file being read is left as it is, and what was checked so far is kept.");
         }
 
         public object Post(StartFix request)

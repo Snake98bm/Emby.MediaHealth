@@ -66,7 +66,7 @@ Fixes run only from the **Fix ticked files** button, unless **Fix wrong pixel sh
 
 ## Tasks
 
-- **Check media health**: every 30 days (Emby has no monthly trigger; change it under Scheduled Tasks), and the Check now button.
+- **Check media health**: every 30 days (Emby has no monthly trigger; change it under Scheduled Tasks), and the Check now button. While a check or a fix runs, the page shows a **Stop** button: what was checked so far is kept, and a half-done fix leaves the original file as it was.
 - **Fix or restore chosen media**: started by the page's buttons.
 - **Check for MediaHealth updates**: daily at 5 AM.
 

@@ -37,6 +37,9 @@ define(['loading'], function (loading) {
             if (r.Message) status = r.Message + ' ' + status;
             el('mhStatus').textContent = status;
             el('mhRun').disabled = r.Running;
+            // Shown only while a check or a fix is running.
+            el('mhStop').style.display = r.Running ? '' : 'none';
+            el('mhStop').disabled = false;
             drawGroups(r.Groups || []);
             drawBackups(r.Backups || []);
             clearTimeout(timer);
@@ -158,6 +161,10 @@ define(['loading'], function (loading) {
             });
         });
         el('mhRun').addEventListener('click', function () { post('MediaHealth/Run', {}).then(draw); });
+        el('mhStop').addEventListener('click', function () {
+            el('mhStop').disabled = true;
+            post('MediaHealth/Stop', {}).then(function (r) { draw(r); clearTimeout(timer); timer = setTimeout(refresh, 3000); });
+        });
         el('mhRefresh').addEventListener('click', refresh);
         el('mhShowIgnored').addEventListener('change', refresh);
         el('mhUpdateCheck').addEventListener('click', function () { post('MediaHealth/Update', { Install: false }).then(drawUpdate); });
