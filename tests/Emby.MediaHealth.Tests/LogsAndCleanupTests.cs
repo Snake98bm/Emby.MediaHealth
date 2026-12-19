@@ -165,6 +165,9 @@ public class LogsAndCleanupTests
     {
         var now = new DateTime(2026, 12, 18, 10, 0, 0);
         Assert.Null(Eta.Left(TimeSpan.FromMinutes(2), 10, 90, 1, 9, now));
+        Assert.Null(Eta.Early(100, 1000, 0, now));
+        Assert.Equal("time left shown after about 5 minutes of checking", Eta.Early(0, 1000, 3, now));
+        Assert.Equal("about 2 h 0 min left at the last run's pace, finishing around 12:00", Eta.Early(100, 720000, 3, now));
         Assert.Equal("about 9 h 0 min left at this pace, finishing around 19:00", Eta.Left(TimeSpan.FromHours(1), 10, 90, 5, 5, now));
         Assert.Equal("about 2 days 0 h left at this pace, finishing around 20 Dec 10:00", Eta.Left(TimeSpan.FromHours(1), 0, 0, 1, 48, now));
         Assert.Null(Eta.ForCopy(1000, 0, now));

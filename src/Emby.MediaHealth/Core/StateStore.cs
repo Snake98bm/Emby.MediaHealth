@@ -78,6 +78,9 @@ namespace Emby.MediaHealth.Core
     {
         public RunSummary LastRun { get; set; }
 
+        /// <summary>Bytes a second the last check got through, for an estimate before a new run has a pace of its own.</summary>
+        public double PaceBytesPerSecond { get; set; }
+
         /// <summary>Path → what the last check of that file found.</summary>
         public Dictionary<string, FileResult> Results { get; set; } = new Dictionary<string, FileResult>(StringComparer.OrdinalIgnoreCase);
 

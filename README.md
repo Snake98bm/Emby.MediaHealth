@@ -155,3 +155,4 @@ Fewer findings that aren't problems, from the first full list on a real library 
 ## 0.2.18
 
 - **Drop-down lists** on the page are easier to read: options are black on white and the chosen one is white on green. Before, on a light Emby theme the chosen row looked like the unselected one.
+- **Time left right from the start**: a check used to show no estimate for its first 5 minutes. Now it shows one from the pace of the run before, and switches to its own pace after 5 minutes. On a first run it says the estimate comes after about 5 minutes.

@@ -245,7 +245,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             var allBytes = sizes.Sum();
             long doneBytes = 0;
             var counted = 0;
-            Left = null;
+            Left = Eta.Early(state.PaceBytesPerSecond, allBytes, due.Count, DateTime.Now);
 
             for (var n = 0; n < due.Count; n++)
             {
@@ -253,7 +253,9 @@ namespace Emby.MediaHealth.ScheduledTasks
                 {
                     // A file given up for a fix comes round again: each is counted once.
                     while (counted < n) doneBytes += sizes[counted++];
-                    Left = Eta.Left(started.Elapsed, doneBytes, allBytes - doneBytes, n, due.Count - n, DateTime.Now);
+                    var live = Eta.Left(started.Elapsed, doneBytes, allBytes - doneBytes, n, due.Count - n, DateTime.Now);
+                    if (live != null && doneBytes > 0) state.PaceBytesPerSecond = doneBytes / started.Elapsed.TotalSeconds;
+                    Left = live ?? Eta.Early(state.PaceBytesPerSecond, allBytes - doneBytes, due.Count - n, DateTime.Now);
                 }
                 if (ct.IsCancellationRequested) { summary.Stopped = true; summary.StopReason = "stopped"; break; }
                 await DoQueued(plugin, state, renames, log, ct).ConfigureAwait(false);
