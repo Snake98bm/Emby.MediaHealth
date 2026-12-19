@@ -18,6 +18,18 @@ namespace Emby.MediaHealth.Core
             return $"about {Span(left)} left at this pace, finishing around {When(now + left, now)}";
         }
 
+        /// <summary>
+        /// The first minutes of a run, before it has a pace of its own: by the pace of the run before when one is on
+        /// record, else a line saying when an estimate comes. Null when nothing is left.
+        /// </summary>
+        public static string Early(double lastPaceBytesPerSecond, long leftBytes, int leftFiles, DateTime now)
+        {
+            if (leftFiles <= 0) return null;
+            if (lastPaceBytesPerSecond <= 0 || leftBytes <= 0) return "time left shown after about 5 minutes of checking";
+            var left = TimeSpan.FromSeconds(Math.Min(leftBytes / lastPaceBytesPerSecond, TimeSpan.FromDays(365).TotalSeconds));
+            return $"about {Span(left)} left at the last run's pace, finishing around {When(now + left, now)}";
+        }
+
         /// <summary>A stream-copy fix reads the whole file at the speed limit. Null when there is no limit to go by.</summary>
         public static string ForCopy(long bytes, int maxReadMBps, DateTime now)
         {

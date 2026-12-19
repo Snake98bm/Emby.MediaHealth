@@ -117,6 +117,7 @@ namespace Emby.MediaHealth.ScheduledTasks
         private static string What(FixWhat what) =>
             what.HasFlag(FixWhat.Match) ? "matching it again in Emby"
             : what.HasFlag(FixWhat.Year) || what.HasFlag(FixWhat.Title) ? "renaming its folder"
+            : what.HasFlag(FixWhat.Delete) ? "deleting it"
             : what.HasFlag(FixWhat.Episode) ? "renaming it to Emby's episode number"
             : what.HasFlag(FixWhat.Nfo) ? "replacing its .nfo"
             : what.HasFlag(FixWhat.SilentTail) ? "trimming its silent end"
@@ -154,11 +155,34 @@ namespace Emby.MediaHealth.ScheduledTasks
                         }
                         plugin.SaveState(state);
                     }
+                    // Deletes asked for from the list: a damaged file, or the second copy of an episode.
+                    var deletes = fixes.Where(f => f.Value.HasFlag(FixWhat.Delete)).Select(f => f.Key).ToList();
+                    if (deletes.Count > 0 && !cancellationToken.IsCancellationRequested)
+                    {
+                        FixMediaTask.Now = $"Deleting {deletes.Count} ticked file{(deletes.Count == 1 ? "" : "s")}";
+                        List<string> roots;
+                        try { roots = _library.GetVirtualFolders().SelectMany(f => f.Locations ?? new string[0]).Select(l => l.TrimEnd('\\', '/')).ToList(); }
+                        catch (Exception) { roots = null; }
+                        // Without the list of library folders no folder is removed at all.
+                        Func<string, bool> isRoot = dir => roots == null || roots.Contains(dir.TrimEnd('\\', '/'), StringComparer.OrdinalIgnoreCase);
+                        var gone = 0;
+                        foreach (var result in MediaRemover.Remove(deletes, state, plugin.Backups, plugin.Configuration.BackupFolder, isRoot, log))
+                        {
+                            if (result.Value == null) { ok++; gone++; }
+                            else { failed++; log.Warn($"Not deleted {result.Key}: {result.Value}"); }
+                        }
+                        plugin.SaveState(state);
+                        if (gone > 0)
+                        {
+                            try { _library.QueueLibraryScan(); }
+                            catch (Exception ex) { log.Warn($"Emby couldn't be asked to scan the library ({ex.Message}): run Scan Library Files so the deleted files leave its list."); }
+                        }
+                    }
                     foreach (var fix in fixes)
                     {
                         var path = fix.Key;
                         if (cancellationToken.IsCancellationRequested) break;
-                        if ((fix.Value & ~FixWhat.Episode) == FixWhat.None)
+                        if ((fix.Value & ~(FixWhat.Episode | FixWhat.Delete)) == FixWhat.None)
                         {
                             progress?.Report(100.0 * ++n / fixes.Count);
                             continue;
@@ -245,7 +269,20 @@ namespace Emby.MediaHealth.ScheduledTasks
             };
             // As Emby's own Identify: the ids of the old match go, the chosen one's take their place, and everything is
             // fetched again for it.
+            // The name and year go to the chosen title's too: a provider with no id of its own for the item searches by
+            // them, and with the old name it finds the old film again (OMDb found "Primavera" for a TMDB-only match to
+            // "Primate", Dec 2026).
             target.ProviderIds = ids;
+            if (!string.IsNullOrWhiteSpace(issue.SuggestName))
+            {
+                target.Name = issue.SuggestName;
+                target.OriginalTitle = null;
+            }
+            if (issue.SuggestYear > 0)
+            {
+                target.ProductionYear = issue.SuggestYear;
+                target.PremiereDate = null;
+            }
             target.UpdateToRepository(ItemUpdateType.MetadataEdit);
             _providers.QueueRefresh(target.InternalId, new MetadataRefreshOptions(_files)
             {
@@ -258,10 +295,13 @@ namespace Emby.MediaHealth.ScheduledTasks
             }, RefreshPriority.High);
             var now = MatchSuggestion.Describe(issue.SuggestName, issue.SuggestYear, issue.SuggestIds);
             log.Info($"Asked Emby to match \"{path}\" to {now} (it was {was}). Emby fetches the new metadata in the background.");
-            // Off the list for every file the match was for (all episodes of a show); the next check judges it afresh.
+            // It stays on the list, marked as asked, for every file the match was for (all episodes of a show): Emby
+            // works through its refresh queue in its own time, and the next check takes it off once the title fits.
+            var asked = $"Re-match asked {DateTime.Now:d MMM HH:mm}: Emby fetches it in the background, and this leaves the list at the next check once Emby shows the new title. If it is still here a day later, use Identify in Emby.";
             foreach (var other in state.Results.Values)
-                other.Issues.RemoveAll(i => (i.Kind == Kinds.YearMismatch || i.Kind == Kinds.TitleMismatch) && i.SuggestIds != null
-                                            && MatchSuggestion.Describe(i.SuggestName, i.SuggestYear, i.SuggestIds) == now && i.Detail == issue.Detail);
+                foreach (var i in other.Issues.Where(i => (i.Kind == Kinds.YearMismatch || i.Kind == Kinds.TitleMismatch) && i.SuggestIds != null
+                                            && MatchSuggestion.Describe(i.SuggestName, i.SuggestYear, i.SuggestIds) == now && i.Detail == issue.Detail))
+                    i.Asked = asked;
             return null;
         }
 

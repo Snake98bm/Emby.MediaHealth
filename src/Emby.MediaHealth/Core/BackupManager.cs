@@ -213,6 +213,8 @@ namespace Emby.MediaHealth.Core
             }
 
             // Backup is in another folder (maybe another drive): copy next to the original first so a failed copy never loses the current file.
+            // The folder itself may be gone: a deleted film's folder goes with it.
+            Directory.CreateDirectory(Path.GetDirectoryName(original));
             var temp = original + Leftovers.RestoreSuffix;
             File.Copy(entry.BackupPath, temp, true);
             if (File.Exists(original)) File.Delete(original);

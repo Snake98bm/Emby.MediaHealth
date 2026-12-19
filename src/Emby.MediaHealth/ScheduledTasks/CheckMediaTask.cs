@@ -155,7 +155,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             var doubles = Episodes.Duplicates(items.OfType<Episode>().Where(e => e.IndexNumber.HasValue && e.Series != null).Select(e => new EpisodeFile
             {
                 Path = e.Path, Show = e.Series.Id.ToString("N"), Season = e.ParentIndexNumber ?? -1, Episode = e.IndexNumber.Value,
-                Width = e.Width, Height = e.Height, Seconds = e.RunTimeTicks.HasValue ? TimeSpan.FromTicks(e.RunTimeTicks.Value).TotalSeconds : 0
+                Width = e.Width, Height = e.Height, Bytes = SizeOf(e), Seconds = e.RunTimeTicks.HasValue ? TimeSpan.FromTicks(e.RunTimeTicks.Value).TotalSeconds : 0
             }));
             foreach (var known in state.Results)
             {
@@ -245,7 +245,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             var allBytes = sizes.Sum();
             long doneBytes = 0;
             var counted = 0;
-            Left = null;
+            Left = Eta.Early(state.PaceBytesPerSecond, allBytes, due.Count, DateTime.Now);
 
             for (var n = 0; n < due.Count; n++)
             {
@@ -253,7 +253,9 @@ namespace Emby.MediaHealth.ScheduledTasks
                 {
                     // A file given up for a fix comes round again: each is counted once.
                     while (counted < n) doneBytes += sizes[counted++];
-                    Left = Eta.Left(started.Elapsed, doneBytes, allBytes - doneBytes, n, due.Count - n, DateTime.Now);
+                    var live = Eta.Left(started.Elapsed, doneBytes, allBytes - doneBytes, n, due.Count - n, DateTime.Now);
+                    if (live != null && doneBytes > 0) state.PaceBytesPerSecond = doneBytes / started.Elapsed.TotalSeconds;
+                    Left = live ?? Eta.Early(state.PaceBytesPerSecond, allBytes - doneBytes, due.Count - n, DateTime.Now);
                 }
                 if (ct.IsCancellationRequested) { summary.Stopped = true; summary.StopReason = "stopped"; break; }
                 await DoQueued(plugin, state, renames, log, ct).ConfigureAwait(false);
@@ -464,6 +466,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             to.SuggestYear = from.SuggestYear;
             to.SuggestIds = from.SuggestIds;
             to.SuggestFrom = from.SuggestFrom;
+            to.Asked = from.Asked;
         }
 
         /// <summary>

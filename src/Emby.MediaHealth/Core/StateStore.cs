@@ -35,6 +35,9 @@ namespace Emby.MediaHealth.Core
 
         /// <summary>The backup of an earlier file with this name: the file was replaced by a new copy since.</summary>
         public bool Superseded { get; set; }
+
+        /// <summary>The backup of a deleted film: its folder goes with it once this backup is cleaned up.</summary>
+        public bool RemoveFolder { get; set; }
     }
 
     /// <summary>What the last check found in one file.</summary>
@@ -77,6 +80,9 @@ namespace Emby.MediaHealth.Core
     public class HealthState
     {
         public RunSummary LastRun { get; set; }
+
+        /// <summary>Bytes a second the last check got through, for an estimate before a new run has a pace of its own.</summary>
+        public double PaceBytesPerSecond { get; set; }
 
         /// <summary>Path → what the last check of that file found.</summary>
         public Dictionary<string, FileResult> Results { get; set; } = new Dictionary<string, FileResult>(StringComparer.OrdinalIgnoreCase);

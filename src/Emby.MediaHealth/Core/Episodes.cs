@@ -26,6 +26,8 @@ namespace Emby.MediaHealth.Core
         public int Width;
         public int Height;
         public double Seconds;
+        /// <summary>The file's size as Emby has it; 0 when not known.</summary>
+        public long Bytes;
     }
 
     /// <summary>
@@ -199,7 +201,8 @@ namespace Emby.MediaHealth.Core
 
         /// <summary>
         /// Files that are the same episode of the same show as another file, and not a different version of it. Each
-        /// gets a finding that names the others. Nothing is ever deleted: it is a list to look at.
+        /// gets a finding that names the others and says which copy is the better one to keep. Nothing is deleted by a
+        /// check: the delete is a button, and it always leaves a copy.
         /// </summary>
         public static Dictionary<string, Issue> Duplicates(IEnumerable<EpisodeFile> episodes)
         {
@@ -216,7 +219,9 @@ namespace Emby.MediaHealth.Core
                         .OrderBy(o => o.Path, StringComparer.OrdinalIgnoreCase).ToList();
                     if (same.Count == 0) continue;
                     found[file.Path] = new Issue(Kinds.DuplicateEpisode,
-                        $"{Tag(file.Season, file.Episode, file.Episode)}{Size(file)} is also in " + string.Join(", ", same.Select(o => "\"" + System.IO.Path.GetFileName(o.Path) + "\"" + Size(o))));
+                        $"{Tag(file.Season, file.Episode, file.Episode)}{Size(file)} is also in " + string.Join(", ", same.Select(o => "\"" + System.IO.Path.GetFileName(o.Path) + "\"" + Size(o)))
+                        + ". " + Advice(file, same))
+                    { Others = same.Select(o => o.Path).ToList() };
                 }
             }
             return found;
@@ -237,11 +242,63 @@ namespace Emby.MediaHealth.Core
             return !longer.Take(shorter.Count).SequenceEqual(shorter);
         }
 
+        /// <summary>
+        /// Which of two copies of an episode is the higher quality: the larger picture, else the one with more data
+        /// for each second (10% or more); a copy far shorter than the other always loses. 1 when <paramref name="a"/> is, -1 when <paramref name="b"/> is, 0 when it
+        /// can't be told. <paramref name="why"/> says by what, with the better one's figure first.
+        /// </summary>
+        public static int Better(EpisodeFile a, EpisodeFile b, out string why)
+        {
+            why = null;
+            // A copy far shorter than the other is a sample or a cut-off file, whatever its picture.
+            if (a.Seconds > 0 && b.Seconds > 0 && Math.Min(a.Seconds, b.Seconds) < 0.6 * Math.Max(a.Seconds, b.Seconds))
+            {
+                why = $"the full length, {AudioTail.Span(Math.Max(a.Seconds, b.Seconds))} against {AudioTail.Span(Math.Min(a.Seconds, b.Seconds))}";
+                return a.Seconds > b.Seconds ? 1 : -1;
+            }
+            long pa = (long)a.Width * a.Height, pb = (long)b.Width * b.Height;
+            if (pa > 0 && pb > 0 && Math.Abs(pa / (double)pb - 1) > 0.02)
+            {
+                var (hi, lo) = pa > pb ? (a, b) : (b, a);
+                why = $"larger picture, {hi.Width}x{hi.Height} against {lo.Width}x{lo.Height}";
+                return pa > pb ? 1 : -1;
+            }
+            if (a.Bytes <= 0 || b.Bytes <= 0) return 0;
+            if (a.Seconds > 0 && b.Seconds > 0)
+            {
+                double ra = a.Bytes * 8 / a.Seconds / 1e6, rb = b.Bytes * 8 / b.Seconds / 1e6;
+                if (Math.Abs(ra / rb - 1) < 0.10) return 0;
+                why = string.Format(System.Globalization.CultureInfo.InvariantCulture, "more data for each second, {0:0.0} against {1:0.0} Mb/s", Math.Max(ra, rb), Math.Min(ra, rb));
+                return ra > rb ? 1 : -1;
+            }
+            if (Math.Abs(a.Bytes / (double)b.Bytes - 1) < 0.10) return 0;
+            why = string.Format(System.Globalization.CultureInfo.InvariantCulture, "larger file, {0:0.00} against {1:0.00} GiB", Math.Max(a.Bytes, b.Bytes) / 1073741824.0, Math.Min(a.Bytes, b.Bytes) / 1073741824.0);
+            return a.Bytes > b.Bytes ? 1 : -1;
+        }
+
+        /// <summary>The line that says which copy to keep, for <paramref name="file"/> against its other copies.</summary>
+        public static string Advice(EpisodeFile file, IList<EpisodeFile> others)
+        {
+            EpisodeFile beats = null;
+            string beatsWhy = null, winWhy = null;
+            var wins = 0;
+            foreach (var o in others)
+            {
+                var c = Better(file, o, out var why);
+                if (c < 0 && beats == null) { beats = o; beatsWhy = why; }
+                if (c > 0) { wins++; winWhy = winWhy ?? why; }
+            }
+            if (beats != null) return $"Suggested: delete this one and keep \"{System.IO.Path.GetFileName(beats.Path)}\", the higher quality ({beatsWhy}).";
+            if (wins == others.Count && wins > 0) return $"Suggested: keep this one, the higher quality ({winWhy}).";
+            return "The copies are about the same quality: keep either.";
+        }
+
         private static string Size(EpisodeFile e)
         {
             var parts = new List<string>();
             if (e.Width > 0 && e.Height > 0) parts.Add(e.Width + "x" + e.Height);
             if (e.Seconds > 0) parts.Add(AudioTail.Span(e.Seconds));
+            if (e.Bytes > 0) parts.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:0.00} GiB", e.Bytes / 1073741824.0));
             return parts.Count == 0 ? "" : " (" + string.Join(", ", parts) + ")";
         }
     }

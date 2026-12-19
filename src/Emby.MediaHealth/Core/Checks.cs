@@ -24,6 +24,12 @@ namespace Emby.MediaHealth.Core
         public Dictionary<string, string> SuggestIds { get; set; }
         public string SuggestFrom { get; set; }
 
+        /// <summary>A re-match was asked of Emby for this finding: when, in words for the list. It stays listed until Emby shows the new title.</summary>
+        public string Asked { get; set; }
+
+        /// <summary>For the same episode twice: the paths of the other copies.</summary>
+        public List<string> Others { get; set; }
+
         public Issue() { }
 
         public Issue(string kind, string detail)
@@ -115,14 +121,14 @@ namespace Emby.MediaHealth.Core
             (SeasonFolderMismatch, "Episode is in another season's folder",
                 "Move the file to the season folder Emby has it in, or correct the season in Edit metadata."),
             (DuplicateEpisode, "The same episode twice",
-                "Two files Emby has as the same episode, with the same picture size and no version word (Remastered, 1080p...) to tell them apart. Look at both and keep what you want; a short one is usually a leftover sample. Nothing is deleted for you. If both should stay, mark it as fine."),
+                "Two files Emby has as the same episode, with the same picture size and no version word (Remastered, 1080p...) to tell them apart. Each line says which copy looks like the higher quality one. Look at both and keep what you want; a short one is usually a leftover sample. Nothing is deleted unless you tick a file and press the button. If both should stay, mark it as fine."),
             (VeryShort, "Very short", "Likely a sample or a partial file. Replace it."),
             (LowBitrate, "Very low bitrate", "Poor quality or partial. Consider replacing it."),
             (TestTimeout, "A play test ran out of time (not a sign of damage)", "Nothing needed: the file or the disk was slow. It is tested again at the next check."),
         };
 
         /// <summary>The kinds the plugin can fix itself, with a backup.</summary>
-        public static bool CanFix(string kind) => kind == SarMismatch || kind == SarOdd || kind == AudioTailSilent || kind == NfoBroken || kind == ShowNfoBroken || kind == YearMismatch || kind == TitleMismatch || kind == EpisodeRenumbered;
+        public static bool CanFix(string kind) => kind == SarMismatch || kind == SarOdd || kind == AudioTailSilent || kind == NfoBroken || kind == ShowNfoBroken || kind == YearMismatch || kind == TitleMismatch || kind == EpisodeRenumbered || MediaRemover.CanDelete(kind);
 
         /// <summary>What the Fix button under a group of this kind does.</summary>
         public static string FixNote(string kind) =>
@@ -131,6 +137,8 @@ namespace Emby.MediaHealth.Core
             : kind == YearMismatch ? "Only for files where Emby's year is the right one. Renames the folder, and the files in it that carry the old year in their name, to Emby's year, then has Emby scan the library. Nothing is rewritten or deleted; renaming back undoes it. For a show this renames the show's folder. Don't tick a file Emby matched to the wrong title: use Identify in Emby for that."
             : kind == TitleMismatch ? "Only for files where Emby's title is the right one. Renames the folder to Emby's title and year, and the files in it that are named after the old folder, then has Emby scan the library. Nothing is rewritten or deleted; renaming back undoes it. For a show this renames the show's folder. Don't tick a file Emby matched to the wrong title: use Identify in Emby for that."
             : kind == EpisodeRenumbered ? "Renames the ticked files to Emby's episode number, with the files that go with them (.nfo, subtitles, .bif, backups), then has Emby scan the library. A whole season is done together, so S12E16 can become E17 while the old E17 becomes E18. A file is left alone when the number it needs belongs to another file that isn't moving, or when the titles no longer match. The season and episode numbers inside a .nfo are set to the new ones. Nothing else is rewritten or deleted; renaming back undoes it."
+            : kind == DuplicateEpisode ? "Deletes the ticked files. Tick only the copy to remove: a file is never deleted when its other copy is ticked too, is missing or is empty, so one copy always stays. The deleted file is kept as a backup the way the Backups tab is set (Restore brings it back) and goes for good when backups are cleaned up; with backups set to None it is gone at once. Files that go with it (.nfo, subtitles) are left where they are. Emby then scans the library."
+            : MediaRemover.DamageKinds.Contains(kind ?? "") ? "Deletes the ticked files, for when you have looked and the file is bad. Play it first: a finding is a reason to look, not proof. The deleted file is kept as a backup the way the Backups tab is set (Restore brings it back) and goes for good when backups are cleaned up; with backups set to None it is gone at once. A film in a folder of its own takes the folder with it (its .nfo, pictures and subtitles) once no other video, no backup and no file over 100 MB is left there; an episode leaves its season folder alone. Emby then scans the library."
             : CanFix(kind) ? "Rewrites the pixel shape with a stream copy (no re-encode), with a backup."
             : null;
 
