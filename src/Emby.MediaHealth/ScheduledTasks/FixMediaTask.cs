@@ -117,6 +117,7 @@ namespace Emby.MediaHealth.ScheduledTasks
         private static string What(FixWhat what) =>
             what.HasFlag(FixWhat.Match) ? "matching it again in Emby"
             : what.HasFlag(FixWhat.Year) || what.HasFlag(FixWhat.Title) ? "renaming its folder"
+            : what.HasFlag(FixWhat.Episode) ? "renaming it to Emby's episode number"
             : what.HasFlag(FixWhat.Nfo) ? "replacing its .nfo"
             : what.HasFlag(FixWhat.SilentTail) ? "trimming its silent end"
             : "setting its pixel shape";
@@ -141,10 +142,27 @@ namespace Emby.MediaHealth.ScheduledTasks
                     var runner = new FixRunner(checker, new SarFixer(ffmpeg, checker) { MaxReadMBps = cap }, log, new TailTrimmer(ffmpeg, checker) { MaxReadMBps = cap })
                     { SilentBelowDb = plugin.Configuration.SilentBelowDb };
                     var n = 0;
+                    // Episode renames first, all together: a season's numbers shift along, so they are one piece of work.
+                    var episodes = fixes.Where(f => f.Value.HasFlag(FixWhat.Episode)).Select(f => f.Key).ToList();
+                    if (episodes.Count > 0 && !cancellationToken.IsCancellationRequested)
+                    {
+                        FixMediaTask.Now = $"Renaming {episodes.Count} episode file{(episodes.Count == 1 ? "" : "s")} to Emby's numbers";
+                        foreach (var result in FixEpisodes(episodes, state, log))
+                        {
+                            if (result.Value == null) ok++;
+                            else { failed++; log.Warn($"Not renamed {result.Key}: {result.Value}"); }
+                        }
+                        plugin.SaveState(state);
+                    }
                     foreach (var fix in fixes)
                     {
                         var path = fix.Key;
                         if (cancellationToken.IsCancellationRequested) break;
+                        if ((fix.Value & ~FixWhat.Episode) == FixWhat.None)
+                        {
+                            progress?.Report(100.0 * ++n / fixes.Count);
+                            continue;
+                        }
                         // Pixel shape and trim copy the whole file at the speed limit, so their end can be told ahead.
                         string eta = null;
                         if ((fix.Value & (FixWhat.PixelShape | FixWhat.SilentTail)) != 0)
@@ -245,6 +263,51 @@ namespace Emby.MediaHealth.ScheduledTasks
                 other.Issues.RemoveAll(i => (i.Kind == Kinds.YearMismatch || i.Kind == Kinds.TitleMismatch) && i.SuggestIds != null
                                             && MatchSuggestion.Describe(i.SuggestName, i.SuggestYear, i.SuggestIds) == now && i.Detail == issue.Detail);
             return null;
+        }
+
+        /// <summary>
+        /// Renames episode files to the number Emby has for them, where Emby's title for the episode is still the one
+        /// in the file name. Asked of Emby again here: the list on the page can be minutes old.
+        /// </summary>
+        /// <returns>Each path with null when renamed, else why not.</returns>
+        private Dictionary<string, string> FixEpisodes(List<string> paths, HealthState state, ILogger log)
+        {
+            var results = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var wants = new List<EpisodeRenamer.Want>();
+            foreach (var path in paths)
+            {
+                if (state.IsRestored(path)) { results[path] = "it was restored from its backup, so it is left as it is"; continue; }
+                if (!(_library.FindByPath(path, false) is Episode ep)) { results[path] = "Emby has no episode for it; scan the library first"; continue; }
+                if (ep.IndexNumber == null || ep.ParentIndexNumber == null) { results[path] = "Emby has no season and episode number for it"; continue; }
+                if (!Episodes.Judge(path, ep.ParentIndexNumber, ep.IndexNumber, ep.IndexNumberEnd, ep.Name).Any(i => i.Kind == Kinds.EpisodeRenumbered))
+                {
+                    results[path] = "there is nothing left to fix, or Emby's title for it no longer matches the file name: it is left as it is";
+                    continue;
+                }
+                wants.Add(new EpisodeRenamer.Want { Path = path, Season = ep.ParentIndexNumber.Value, First = ep.IndexNumber.Value, Last = Math.Max(ep.IndexNumber.Value, ep.IndexNumberEnd ?? ep.IndexNumber.Value) });
+            }
+            if (wants.Count == 0) return results;
+
+            var done = EpisodeRenamer.Rename(wants);
+            foreach (var problem in done.Problems) results[problem.Key] = problem.Value;
+            foreach (var want in wants)
+            {
+                if (!done.Renamed.TryGetValue(want.Path, out var now)) { if (!results.ContainsKey(want.Path)) results[want.Path] = "it wasn't renamed"; continue; }
+                results[want.Path] = null;
+                var others = done.Renamed.Where(r => r.Key != want.Path && System.IO.Path.GetFileName(r.Key).StartsWith(System.IO.Path.GetFileNameWithoutExtension(want.Path), StringComparison.OrdinalIgnoreCase))
+                    .Select(r => System.IO.Path.GetFileName(r.Value)).ToList();
+                log.Info($"Renamed \"{want.Path}\" to \"{System.IO.Path.GetFileName(now)}\" (Emby has it as {Episodes.Tag(want.Season, want.First, want.Last)})"
+                         + (others.Count > 0 ? "; with it: " + string.Join(", ", others) : "") + ". To undo, rename it back.");
+            }
+            foreach (var nfo in done.NfoUpdated) log.Info($"Set the season and episode numbers in \"{nfo}\" to the new ones");
+            if (done.Renamed.Count == 0) return results;
+
+            var moved = new YearFixer.Renamed { Paths = new Dictionary<string, string>(done.Renamed, StringComparer.OrdinalIgnoreCase) };
+            YearFixer.Remap(state, moved, Kinds.EpisodeRenumbered, Kinds.DuplicateEpisode);
+            Renames.Add(moved);
+            try { _library.QueueLibraryScan(); }
+            catch (Exception ex) { log.Warn($"Emby couldn't be asked to scan the library ({ex.Message}): run Scan Library Files so it finds the new names."); }
+            return results;
         }
 
         /// <summary>

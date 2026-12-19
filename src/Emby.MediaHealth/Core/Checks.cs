@@ -61,6 +61,7 @@ namespace Emby.MediaHealth.Core
         public const string NfoBroken = "nfo_broken";
         public const string ShowNfoBroken = "show_nfo_broken";
         public const string EpisodeMismatch = "episode_mismatch";
+        public const string EpisodeRenumbered = "episode_renumbered";
         public const string EpisodeUnnumbered = "episode_unnumbered";
         public const string SeasonFolderMismatch = "season_folder_mismatch";
         public const string DuplicateEpisode = "duplicate_episode";
@@ -105,8 +106,10 @@ namespace Emby.MediaHealth.Core
                 "Emby can't use this file, so the match may be lost at the next library scan. Delete the .nfo and refresh the item's metadata so Emby writes a new one, or repair the file."),
             (ShowNfoBroken, "The show's metadata file (tvshow.nfo) can't be read",
                 "Listed once per show, on its first episode. Emby can't use this file, so the show's match may be lost at the next library scan. Delete tvshow.nfo and refresh the show's metadata so Emby writes a new one, or repair the file."),
+            (EpisodeRenumbered, "File name has an older episode number (the title matches Emby's)",
+                "Emby has the same episode title as the file name but another number, so the file is the right episode and only its number is out of date: TheTVDB renumbers seasons now and then, and Emby follows it. Nothing is wrong with the video. The rename button sets the file name to Emby's number, so the two agree again. Or mark it as fine and leave the names as they are."),
             (EpisodeMismatch, "Episode number in the file name differs from Emby's",
-                "Check which is right. If Emby is wrong, use Identify or Edit metadata on the episode. If the file name is wrong, rename the file. If the show is numbered another way on purpose (DVD or absolute order), mark it as fine."),
+                "Check which is right. Where the line says the titles differ too, Emby may be showing the wrong episode for this file: play it, and if it is not the episode Emby says, use Identify or Edit metadata on the episode. If the file name is wrong, rename the file. If the show is numbered another way on purpose (DVD or absolute order), mark it as fine."),
             (EpisodeUnnumbered, "Episode Emby couldn't number",
                 "Emby doesn't know which episode this is, so it has no title or picture and sorts wrong. Rename the file like \"Show S01E02.mkv\" and rescan, or set the numbers in Edit metadata."),
             (SeasonFolderMismatch, "Episode is in another season's folder",
@@ -119,7 +122,7 @@ namespace Emby.MediaHealth.Core
         };
 
         /// <summary>The kinds the plugin can fix itself, with a backup.</summary>
-        public static bool CanFix(string kind) => kind == SarMismatch || kind == SarOdd || kind == AudioTailSilent || kind == NfoBroken || kind == ShowNfoBroken || kind == YearMismatch || kind == TitleMismatch;
+        public static bool CanFix(string kind) => kind == SarMismatch || kind == SarOdd || kind == AudioTailSilent || kind == NfoBroken || kind == ShowNfoBroken || kind == YearMismatch || kind == TitleMismatch || kind == EpisodeRenumbered;
 
         /// <summary>What the Fix button under a group of this kind does.</summary>
         public static string FixNote(string kind) =>
@@ -127,6 +130,7 @@ namespace Emby.MediaHealth.Core
             : kind == NfoBroken || kind == ShowNfoBroken ? "Backs up the unreadable .nfo and takes it away, then has Emby write a new one from what it knows. Emby only writes one when the library has Nfo ticked under Metadata savers. The video itself is not touched."
             : kind == YearMismatch ? "Only for files where Emby's year is the right one. Renames the folder, and the files in it that carry the old year in their name, to Emby's year, then has Emby scan the library. Nothing is rewritten or deleted; renaming back undoes it. For a show this renames the show's folder. Don't tick a file Emby matched to the wrong title: use Identify in Emby for that."
             : kind == TitleMismatch ? "Only for files where Emby's title is the right one. Renames the folder to Emby's title and year, and the files in it that are named after the old folder, then has Emby scan the library. Nothing is rewritten or deleted; renaming back undoes it. For a show this renames the show's folder. Don't tick a file Emby matched to the wrong title: use Identify in Emby for that."
+            : kind == EpisodeRenumbered ? "Renames the ticked files to Emby's episode number, with the files that go with them (.nfo, subtitles, .bif, backups), then has Emby scan the library. A whole season is done together, so S12E16 can become E17 while the old E17 becomes E18. A file is left alone when the number it needs belongs to another file that isn't moving, or when the titles no longer match. The season and episode numbers inside a .nfo are set to the new ones. Nothing else is rewritten or deleted; renaming back undoes it."
             : CanFix(kind) ? "Rewrites the pixel shape with a stream copy (no re-encode), with a backup."
             : null;
 
@@ -494,7 +498,11 @@ namespace Emby.MediaHealth.Core
         {
             var (folderYear, folder) = FolderYear(path);
             if (folderYear == null || matchedYear == null || matchedYear <= 0) return null;
-            if (Math.Abs(folderYear.Value - matchedYear.Value) <= 1) return null;
+            var off = Math.Abs(folderYear.Value - matchedYear.Value);
+            if (off <= 1) return null;
+            // Two years apart with the very same title is one film with two release dates (The NeverEnding Story III,
+            // 1994 in Germany and 1996 in the US), not a wrong match.
+            if (off == 2 && string.Join(" ", Words(YearInName.Split(folder)[0])) == string.Join(" ", Words(matchedName)) && Words(matchedName).Count > 0) return null;
             return new Issue(Kinds.YearMismatch, $"folder \"{folder}\" but Emby has {matchedName} ({matchedYear})");
         }
 

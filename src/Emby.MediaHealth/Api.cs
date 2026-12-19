@@ -585,7 +585,7 @@ namespace Emby.MediaHealth
         internal static bool Fixable(string kind, string path, string video)
         {
             if (kind == Kinds.AudioTailSilent) return TailTrimmer.CannotFix(path) == null;
-            if (kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken || kind == Kinds.YearMismatch || kind == Kinds.TitleMismatch) return true;
+            if (kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken || kind == Kinds.YearMismatch || kind == Kinds.TitleMismatch || kind == Kinds.EpisodeRenumbered) return true;
             var codec = (video ?? "").Split(' ')[0];
             return SarFixer.CannotFix(path, codec) == null;
         }
@@ -625,14 +625,15 @@ namespace Emby.MediaHealth
                     FixNote = Kinds.FixNote(g.Key),
                     MatchNote = g.Any(x => x.Issue.SuggestIds != null && x.Issue.SuggestIds.Count > 0) ? Kinds.MatchNote : null,
                     FixLabel = g.Key == Kinds.YearMismatch ? "Rename ticked folders to Emby's year"
-                        : g.Key == Kinds.TitleMismatch ? "Rename ticked folders to Emby's title" : "Fix ticked files",
+                        : g.Key == Kinds.TitleMismatch ? "Rename ticked folders to Emby's title"
+                        : g.Key == Kinds.EpisodeRenumbered ? "Rename ticked files to Emby's episode number" : "Fix ticked files",
                     Items = g.OrderBy(x => x.Path, StringComparer.OrdinalIgnoreCase).Select(x => new FindingDto
                     {
                         Path = x.Path,
                         Name = x.Result.Name,
                         ItemId = x.Result.ItemId,
                         Detail = x.Issue.Detail,
-                        SizeGiB = Math.Round((x.Result.Stamp?.Size ?? 0) / 1073741824.0, 1),
+                        SizeGiB = Math.Round((x.Result.Stamp?.Size ?? x.Result.SizeHint) / 1073741824.0, 1),
                         Ignored = x.Ignored,
                         CanFix = Kinds.CanFix(g.Key) && !state.IsRestored(x.Path) && Fixable(g.Key, x.Path, x.Result.Video),
                         Suggest = x.Issue.SuggestIds != null && x.Issue.SuggestIds.Count > 0 ? MatchSuggestion.Describe(x.Issue.SuggestName, x.Issue.SuggestYear, x.Issue.SuggestIds) : null,

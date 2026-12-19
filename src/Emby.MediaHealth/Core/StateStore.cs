@@ -52,6 +52,9 @@ namespace Emby.MediaHealth.Core
 
         /// <summary>The deep check this file has had ("Keyframes" or "Full"); null when none. It is done once per level.</summary>
         public string Deep { get; set; }
+
+        /// <summary>The size Emby has for a file that hasn't been read yet (no <see cref="Stamp"/>): for the list only.</summary>
+        public long SizeHint { get; set; }
         public List<Issue> Issues { get; set; } = new List<Issue>();
     }
 

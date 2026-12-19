@@ -28,8 +28,12 @@ namespace Emby.MediaHealth.Core
             public Func<string, string> FileName { get; set; }
 
             /// <summary>Where a path from before the rename is now; other paths come back as they are.</summary>
+            /// <summary>For a rename of single files (an episode's number): old path → new path. Set instead of the folders.</summary>
+            public Dictionary<string, string> Paths { get; set; }
+
             public string Map(string path)
             {
+                if (Paths != null) return path != null && Paths.TryGetValue(path, out var to) ? to : path;
                 if (string.IsNullOrEmpty(path) || path.Length <= OldFolder.Length + 1) return path;
                 if (!path.StartsWith(OldFolder, StringComparison.OrdinalIgnoreCase)) return path;
                 var sep = path[OldFolder.Length];
@@ -140,7 +144,7 @@ namespace Emby.MediaHealth.Core
         }
 
         /// <summary>Everything on record under the old names follows the rename: results, "marked as fine", backups.</summary>
-        public static void Remap(HealthState state, Renamed done)
+        public static void Remap(HealthState state, Renamed done, params string[] fixedKinds)
         {
             foreach (var old in state.Results.Keys.ToList())
             {
@@ -148,7 +152,7 @@ namespace Emby.MediaHealth.Core
                 if (now == old) continue;
                 var r = state.Results[old];
                 state.Results.Remove(old);
-                r.Issues.RemoveAll(i => i.Kind == Kinds.YearMismatch || i.Kind == Kinds.TitleMismatch);
+                r.Issues.RemoveAll(i => fixedKinds != null && fixedKinds.Length > 0 ? fixedKinds.Contains(i.Kind) : i.Kind == Kinds.YearMismatch || i.Kind == Kinds.TitleMismatch);
                 state.Results[now] = r;
             }
             state.Ignored = state.Ignored.Select(key =>

@@ -23,6 +23,8 @@ namespace Emby.MediaHealth.Core
         Title = 16,
         /// <summary>Emby matched to the title the finding suggests: from the Re-match button only.</summary>
         Match = 32,
+        /// <summary>The file renamed to Emby's episode number: from the Fix button only.</summary>
+        Episode = 64,
         All = PixelShape | SilentTail
     }
 
@@ -61,6 +63,7 @@ namespace Emby.MediaHealth.Core
             : kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken ? FixWhat.Nfo
             : kind == Kinds.YearMismatch ? FixWhat.Year
             : kind == Kinds.TitleMismatch ? FixWhat.Title
+            : kind == Kinds.EpisodeRenumbered ? FixWhat.Episode
             : FixWhat.None;
 
         public static FixWhat For(IEnumerable<Issue> issues) => issues.Aggregate(FixWhat.None, (w, i) => w | For(i.Kind));

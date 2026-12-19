@@ -34,16 +34,19 @@ namespace Emby.MediaHealth.Core
     /// </summary>
     public static class Episodes
     {
-        private static readonly Regex SxE = new Regex(@"(?<![a-z0-9])s(\d{1,4})[ ._-]?e(\d{1,4})((?:[ ._-]?(?:-|e|-e)\d{1,4})*)(?![0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex SxE = new Regex(@"(?<![a-z0-9])s(\d{1,4})[ ._-]?e(\d{1,4})((?:[ ._-]?(?:-|e|-e)\d{1,4}|\s*&\s*e?\d{1,4}(?![0-9x]))*)(?![0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex More = new Regex(@"\d{1,4}", RegexOptions.Compiled);
-        private static readonly Regex NxN = new Regex(@"(?<![a-z0-9])(\d{1,2})x(\d{1,3})(?:-(?:\d{1,2}x)?(\d{1,3}))?(?![0-9a-z])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex NxN = new Regex(@"(?<![a-z0-9])(\d{1,2})x(\d{1,3})(?:\s*(?:-|&)\s*(?:\d{1,2}x)?(\d{1,3}))?(?![0-9a-z])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex SeasonDir = new Regex(@"^(?:season|series|staffel|saison|temporada)[ ._-]*(\d{1,4})\b|^s(\d{1,4})$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         /// <summary>Null when the name has no season-and-episode number (a dated show, an absolute number, a plain title).</summary>
-        public static FileEpisode? FromFileName(string path)
+        public static FileEpisode? FromFileName(string path) => Tagged(Path.GetFileNameWithoutExtension(path ?? ""), out _);
+
+        /// <summary>The number in a name, and where in the name it stands ("S12E16", "1x17 & 1x18").</summary>
+        internal static FileEpisode? Tagged(string name, out Match where)
         {
-            var name = Path.GetFileNameWithoutExtension(path ?? "");
             var m = SxE.Match(name);
+            where = m;
             if (m.Success)
             {
                 var first = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
@@ -52,6 +55,7 @@ namespace Emby.MediaHealth.Core
                 return new FileEpisode { Season = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture), First = first, Last = last };
             }
             m = NxN.Match(name);
+            where = m;
             if (m.Success)
             {
                 var first = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
@@ -72,17 +76,68 @@ namespace Emby.MediaHealth.Core
             return int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value, CultureInfo.InvariantCulture);
         }
 
-        private static string Tag(int season, int first, int last) =>
+        /// <summary>
+        /// The episode's title as the file name gives it: what follows the number, up to the first version word
+        /// ("Show - S12E16 - Chanel And Sterling LXXIX" → "Chanel And Sterling LXXIX"). Empty when there is none.
+        /// </summary>
+        public static string FileTitle(string path)
+        {
+            var name = Path.GetFileNameWithoutExtension(path ?? "");
+            if (Tagged(name, out var where) == null) return "";
+            var rest = name.Substring(where.Index + where.Length);
+            var cut = Label.Match(rest);
+            if (cut.Success) rest = rest.Substring(0, cut.Index);
+            return rest.Trim(' ', '.', '_', '-', '[', '(');
+        }
+
+        /// <summary>
+        /// The same title, word for word, capitals and punctuation aside. Nothing looser: "Chanel And Sterling LXXXIII"
+        /// and "Chanel And Sterling LXXXVII" are nine tenths alike and two different episodes.
+        /// </summary>
+        public static bool SameEpisodeTitle(string a, string b)
+        {
+            var x = Metadata.Words(a);
+            var y = Metadata.Words(b);
+            return x.Count > 0 && x.SequenceEqual(y);
+        }
+
+        private static readonly Regex ExtraName = new Regex(@"(?<![a-z0-9])s\d{1,4}[ ._-]?extra[ ._-]?\d{1,4}(?![0-9])|-(?:trailer|featurette|behindthescenes|deleted|interview|scene|short|extra|other|sample)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly HashSet<string> ExtraFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Extras", "Featurettes", "Behind The Scenes", "Deleted Scenes", "Interviews", "Scenes", "Shorts", "Trailers", "Samples", "Sample", "Other"
+        };
+        private static readonly Regex Dated = new Regex(@"(?<![0-9])(?:19|20)\d\d[ ._-]\d\d[ ._-]\d\d(?![0-9])", RegexOptions.Compiled);
+
+        /// <summary>
+        /// A file that has no episode number because it isn't a numbered episode: a bonus item ("s01extra01", anything
+        /// under an Extras folder) or a recording named by its date (a game, the news). Not a problem to list.
+        /// </summary>
+        public static bool NeedsNoNumber(string path)
+        {
+            var name = Path.GetFileNameWithoutExtension(path ?? "");
+            if (ExtraName.IsMatch(name) || Dated.IsMatch(name)) return true;
+            var dir = Path.GetDirectoryName(path ?? "");
+            for (var up = 0; up < 4 && !string.IsNullOrEmpty(dir); up++)
+            {
+                if (ExtraFolders.Contains(Path.GetFileName(dir) ?? "")) return true;
+                dir = Path.GetDirectoryName(dir);
+            }
+            return false;
+        }
+
+        internal static string Tag(int season, int first, int last) =>
             string.Format(CultureInfo.InvariantCulture, last > first ? "S{0:00}E{1:00}-E{2:00}" : "S{0:00}E{1:00}", season, first, last);
 
         /// <param name="season">Emby's season number for the episode.</param>
         /// <param name="episode">Emby's episode number.</param>
         /// <param name="episodeEnd">Emby's last episode number, for a file that holds more than one.</param>
-        public static IEnumerable<Issue> Judge(string path, int? season, int? episode, int? episodeEnd)
+        /// <param name="embyName">Emby's title for the episode: tells an old number from a wrong match.</param>
+        public static IEnumerable<Issue> Judge(string path, int? season, int? episode, int? episodeEnd, string embyName = null)
         {
             var file = FromFileName(path);
             if (episode == null)
             {
+                if (NeedsNoNumber(path)) yield break;
                 yield return new Issue(Kinds.EpisodeUnnumbered, file.HasValue
                     ? $"the file name says {Tag(file.Value.Season, file.Value.First, file.Value.Last)}, but Emby has no episode number for it"
                     : "Emby has no episode number for it, and the file name has none Emby can read (it wants S01E02)");
@@ -94,12 +149,21 @@ namespace Emby.MediaHealth.Core
             if (file.HasValue)
             {
                 var f = file.Value;
-                // Same season, and the two ranges start at the same episode: Emby may or may not have taken the second part.
-                if (f.Season != embySeason || f.First != episode.Value)
+                // Same season, and Emby's number (or range) lies inside the file's: a two-episode file that Emby lists
+                // under its first or its second part (Inspector Gadget S01E01-E02 as E02) is as it should be.
+                var inside = f.Season == embySeason && episode.Value >= f.First && embyLast <= f.Last;
+                if (!inside)
                 {
                     said = true;
-                    yield return new Issue(Kinds.EpisodeMismatch,
-                        $"the file name says {Tag(f.Season, f.First, f.Last)}, but Emby has it as {(season.HasValue ? Tag(embySeason, episode.Value, embyLast) : "episode " + episode.Value + " with no season")}");
+                    var emby = season.HasValue ? Tag(embySeason, episode.Value, embyLast) : "episode " + episode.Value + " with no season";
+                    var says = $"the file name says {Tag(f.Season, f.First, f.Last)}, but Emby has it as {emby}";
+                    var title = FileTitle(path);
+                    if (season.HasValue && SameEpisodeTitle(title, embyName))
+                        yield return new Issue(Kinds.EpisodeRenumbered, says + $", with the same title (\"{embyName}\"): the file name carries an older number");
+                    else if (Metadata.Words(title).Count > 0 && Metadata.Words(embyName).Count > 0)
+                        yield return new Issue(Kinds.EpisodeMismatch, says + $", and the titles differ too (file: \"{title}\", Emby: \"{embyName}\"), so Emby may be showing the wrong episode");
+                    else
+                        yield return new Issue(Kinds.EpisodeMismatch, says);
                 }
             }
             var folder = SeasonFolder(path);
@@ -148,7 +212,7 @@ namespace Emby.MediaHealth.Core
                 if (files.Count < 2) continue;
                 foreach (var file in files)
                 {
-                    var same = files.Where(o => !ReferenceEquals(o, file) && !DifferentVersions(file, o))
+                    var same = files.Where(o => !ReferenceEquals(o, file) && !DifferentVersions(file, o) && !DifferentTitles(file.Path, o.Path))
                         .OrderBy(o => o.Path, StringComparer.OrdinalIgnoreCase).ToList();
                     if (same.Count == 0) continue;
                     found[file.Path] = new Issue(Kinds.DuplicateEpisode,
@@ -156,6 +220,21 @@ namespace Emby.MediaHealth.Core
                 }
             }
             return found;
+        }
+
+        /// <summary>
+        /// Two files whose names give two different episode titles are not the same episode twice, whatever number Emby
+        /// has for them: Emby matched one of them wrong (ALF "Tequila" and "We Are Family" both as S02E25). A two-part
+        /// file whose title opens with the other's is left in.
+        /// </summary>
+        public static bool DifferentTitles(string a, string b)
+        {
+            var x = Metadata.Words(FileTitle(a));
+            var y = Metadata.Words(FileTitle(b));
+            if (x.Count == 0 || y.Count == 0) return false;
+            var shorter = x.Count <= y.Count ? x : y;
+            var longer = x.Count <= y.Count ? y : x;
+            return !longer.Take(shorter.Count).SequenceEqual(shorter);
         }
 
         private static string Size(EpisodeFile e)

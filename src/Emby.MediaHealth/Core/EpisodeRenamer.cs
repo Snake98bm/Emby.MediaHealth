@@ -1,0 +1,222 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace Emby.MediaHealth.Core
+{
+    /// <summary>
+    /// The fix for "file name has an older episode number": the number in the file name is set to Emby's, and the files
+    /// that go with the video (its .nfo, subtitles, .bif, backups) follow. A season is done as one piece of work,
+    /// because the numbers shift along: S12E16 becomes E17 while the old E17 becomes E18, so every file first gets a
+    /// temporary name. A file is left alone when the number it needs belongs to a file that isn't moving. Only names
+    /// change (and the two numbers inside a .nfo); renaming back undoes it. From the Fix button only.
+    /// </summary>
+    public static class EpisodeRenamer
+    {
+        public sealed class Want
+        {
+            public string Path;
+            public int Season;
+            public int First;
+            public int Last;
+        }
+
+        public sealed class Outcome
+        {
+            /// <summary>Every file renamed (videos and what goes with them): old path → new path.</summary>
+            public Dictionary<string, string> Renamed { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            /// <summary>Videos not renamed, and why.</summary>
+            public Dictionary<string, string> Problems { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            /// <summary>.nfo files whose season and episode numbers were set to the new ones.</summary>
+            public List<string> NfoUpdated { get; } = new List<string>();
+        }
+
+        private static readonly HashSet<string> Video = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".mkv", ".mk3d", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".mts", ".wmv", ".mpg", ".mpeg", ".vob", ".webm", ".flv", ".divx", ".ogm", ".ogv", ".iso"
+        };
+
+        private const string TempSuffix = ".mediahealth-renaming";
+
+        /// <summary>The file's name with its number set to the new one, written the way the old one was ("S12E16" or "12x16").</summary>
+        public static string NewName(string fileName, int season, int first, int last)
+        {
+            var ext = Path.GetExtension(fileName);
+            var name = Path.GetFileNameWithoutExtension(fileName);
+            if (Episodes.Tagged(name, out var where) == null) return null;
+            string tag;
+            if (where.Value.IndexOf('x') >= 0 || where.Value.IndexOf('X') >= 0)
+            {
+                tag = season.ToString(CultureInfo.InvariantCulture) + "x" + first.ToString("00", CultureInfo.InvariantCulture)
+                      + (last > first ? "-" + season.ToString(CultureInfo.InvariantCulture) + "x" + last.ToString("00", CultureInfo.InvariantCulture) : "");
+            }
+            else
+            {
+                tag = Episodes.Tag(season, first, last);
+                if (char.IsLower(where.Value[0])) tag = tag.ToLowerInvariant();
+            }
+            return name.Substring(0, where.Index) + tag + name.Substring(where.Index + where.Length) + ext;
+        }
+
+        private static bool Overlaps(FileEpisode a, int season, int first, int last) => a.Season == season && a.First <= last && first <= a.Last;
+
+        public static Outcome Rename(IEnumerable<Want> wants)
+        {
+            var outcome = new Outcome();
+            foreach (var folder in (wants ?? Enumerable.Empty<Want>()).Where(w => !string.IsNullOrEmpty(w?.Path))
+                         .GroupBy(w => Path.GetDirectoryName(w.Path) ?? "", StringComparer.OrdinalIgnoreCase))
+            {
+                try { RenameIn(folder.Key, folder.GroupBy(w => w.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList(), outcome); }
+                catch (Exception ex)
+                {
+                    foreach (var w in folder)
+                        if (!outcome.Renamed.ContainsKey(w.Path)) outcome.Problems[w.Path] = "the folder couldn't be read or changed: " + ex.Message;
+                }
+            }
+            return outcome;
+        }
+
+        private static void RenameIn(string dir, List<Want> wants, Outcome outcome)
+        {
+            var all = Directory.GetFiles(dir).Select(Path.GetFileName).ToList();
+            var videos = all.Where(n => Video.Contains(Path.GetExtension(n))).ToList();
+            // old video name → (want, new video name)
+            var plan = new Dictionary<string, (Want Want, string To)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var w in wants)
+            {
+                var name = Path.GetFileName(w.Path);
+                if (!all.Contains(name, StringComparer.OrdinalIgnoreCase)) { outcome.Problems[w.Path] = "the file isn't there any more"; continue; }
+                var to = NewName(name, w.Season, w.First, Math.Max(w.First, w.Last));
+                if (to == null) { outcome.Problems[w.Path] = "its name has no episode number to change"; continue; }
+                if (string.Equals(to, name, StringComparison.OrdinalIgnoreCase)) { outcome.Problems[w.Path] = "there is nothing left to fix: the file name already has that number"; continue; }
+                plan[name] = (w, to);
+            }
+
+            // Two files that would end up with the same number: neither moves.
+            foreach (var clash in plan.GroupBy(p => p.Value.Want.Season + "|" + p.Value.Want.First).Where(g => g.Count() > 1).ToList())
+                foreach (var p in clash)
+                {
+                    outcome.Problems[p.Value.Want.Path] = $"{clash.Count()} ticked files would all become {Episodes.Tag(p.Value.Want.Season, p.Value.Want.First, p.Value.Want.First)}, so none of them was renamed: look at them by hand";
+                    plan.Remove(p.Key);
+                }
+
+            // A number that belongs to a file that stays where it is can't be taken. Leaving one file out can block the
+            // next in the chain, so this goes round until nothing more drops out.
+            for (var changed = true; changed;)
+            {
+                changed = false;
+                foreach (var p in plan.ToList())
+                {
+                    var w = p.Value.Want;
+                    var holder = videos.FirstOrDefault(v => !plan.ContainsKey(v) && !string.Equals(v, p.Key, StringComparison.OrdinalIgnoreCase)
+                        && Episodes.FromFileName(v) is FileEpisode other && Overlaps(other, w.Season, w.First, Math.Max(w.First, w.Last)));
+                    if (holder == null) continue;
+                    outcome.Problems[w.Path] = $"the number it needs ({Episodes.Tag(w.Season, w.First, Math.Max(w.First, w.Last))}) belongs to \"{holder}\", which isn't being renamed. If the two are the same episode, keep one; otherwise tick that file too";
+                    plan.Remove(p.Key);
+                    changed = true;
+                }
+            }
+            if (plan.Count == 0) return;
+
+            // Every move: the videos, and the files named after them ("Name.nfo", "Name.en.srt", "Name-320.bif").
+            var moves = new List<KeyValuePair<string, string>>();
+            foreach (var p in plan)
+            {
+                var oldBase = Path.GetFileNameWithoutExtension(p.Key);
+                var newBase = Path.GetFileNameWithoutExtension(p.Value.To);
+                moves.Add(new KeyValuePair<string, string>(p.Key, p.Value.To));
+                foreach (var side in all)
+                {
+                    if (string.Equals(side, p.Key, StringComparison.OrdinalIgnoreCase) || side.Length <= oldBase.Length) continue;
+                    if (!side.StartsWith(oldBase, StringComparison.OrdinalIgnoreCase)) continue;
+                    var next = side[oldBase.Length];
+                    if (next != '.' && next != '-') continue;
+                    // Another episode whose name merely starts the same way is not this one's companion.
+                    if (Video.Contains(Path.GetExtension(side))) continue;
+                    moves.Add(new KeyValuePair<string, string>(side, newBase + side.Substring(oldBase.Length)));
+                }
+            }
+            moves = moves.GroupBy(m => m.Key, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
+            var leaving = new HashSet<string>(moves.Select(m => m.Key), StringComparer.OrdinalIgnoreCase);
+            var taken = moves.FirstOrDefault(m => !leaving.Contains(m.Value) && all.Contains(m.Value, StringComparer.OrdinalIgnoreCase));
+            var twice = moves.GroupBy(m => m.Value, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
+            var temp = moves.FirstOrDefault(m => all.Contains(m.Value + TempSuffix, StringComparer.OrdinalIgnoreCase));
+            var why = taken.Key != null ? $"a file named \"{taken.Value}\" is already in the folder"
+                : twice != null ? $"two files would both become \"{twice.Key}\""
+                : temp.Key != null ? $"a leftover \"{temp.Value + TempSuffix}\" from an earlier rename is in the folder"
+                : null;
+            if (why != null)
+            {
+                foreach (var p in plan) outcome.Problems[p.Value.Want.Path] = why + ", so nothing in this folder was renamed";
+                return;
+            }
+
+            // Aside first, then into place: the new name of one file is the old name of the next.
+            var aside = new List<KeyValuePair<string, string>>();
+            var placed = new List<KeyValuePair<string, string>>();
+            try
+            {
+                foreach (var m in moves)
+                {
+                    File.Move(Path.Combine(dir, m.Key), Path.Combine(dir, m.Value + TempSuffix));
+                    aside.Add(m);
+                }
+                foreach (var m in moves)
+                {
+                    File.Move(Path.Combine(dir, m.Value + TempSuffix), Path.Combine(dir, m.Value));
+                    placed.Add(m);
+                }
+            }
+            catch (Exception ex)
+            {
+                // Back to how it was: what reached its new name, then what is still set aside.
+                foreach (var m in Enumerable.Reverse(placed))
+                    try { File.Move(Path.Combine(dir, m.Value), Path.Combine(dir, m.Value + TempSuffix)); } catch (Exception) { }
+                foreach (var m in Enumerable.Reverse(aside))
+                    try { File.Move(Path.Combine(dir, m.Value + TempSuffix), Path.Combine(dir, m.Key)); } catch (Exception) { }
+                foreach (var p in plan)
+                    outcome.Problems[p.Value.Want.Path] = "it couldn't be renamed (is something in the folder playing or open?), every name was put back: " + ex.Message;
+                return;
+            }
+
+            foreach (var m in moves) outcome.Renamed[Path.Combine(dir, m.Key)] = Path.Combine(dir, m.Value);
+            foreach (var p in plan)
+            {
+                var old = Episodes.FromFileName(p.Key);
+                var nfo = Path.Combine(dir, Path.GetFileNameWithoutExtension(p.Value.To) + ".nfo");
+                if (old.HasValue && UpdateNfo(nfo, old.Value, p.Value.Want)) outcome.NfoUpdated.Add(nfo);
+            }
+        }
+
+        /// <summary>
+        /// The season and episode numbers inside the episode's .nfo, when they are the old ones: Emby reads them before
+        /// the file name, and would number the renamed file the old way again. Anything else in the file is left as it is.
+        /// </summary>
+        internal static bool UpdateNfo(string nfo, FileEpisode old, Want now)
+        {
+            try
+            {
+                if (!File.Exists(nfo)) return false;
+                var text = File.ReadAllText(nfo);
+                var season = new Regex(@"(<season>\s*)0*" + old.Season.ToString(CultureInfo.InvariantCulture) + @"(\s*</season>)");
+                var episode = new Regex(@"(<episode>\s*)0*" + old.First.ToString(CultureInfo.InvariantCulture) + @"(\s*</episode>)");
+                // Only a file that holds exactly the old pair: a .nfo that says something else is someone's own edit.
+                if (!season.IsMatch(text) || !episode.IsMatch(text)) return false;
+                var changed = season.Replace(text, "${1}" + now.Season.ToString(CultureInfo.InvariantCulture) + "${2}", 1);
+                changed = episode.Replace(changed, "${1}" + now.First.ToString(CultureInfo.InvariantCulture) + "${2}", 1);
+                if (changed == text) return false;
+                File.WriteAllText(nfo, changed);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+    }
+}
