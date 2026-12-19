@@ -182,7 +182,9 @@ namespace Emby.MediaHealth.ScheduledTasks
                     var early = FromEmby(item, showOf);
                     if (early.Count == 0) continue;
                     await Suggest(item, early, null, suggested, ct).ConfigureAwait(false);
-                    state.Results[item.Path] = new FileResult { Name = DisplayName(item), ItemId = item.Id.ToString("N"), Issues = early };
+                    state.Results[item.Path] = new FileResult { Name = DisplayName(item), ItemId = item.Id.ToString("N"), Issues = early, SizeHint = SizeOf(item) };
+                    // In the run log too: these come from Emby's own data, before the file is read.
+                    log.Info($"{item.Path}: " + string.Join("; ", early.Select(i => $"{Kinds.Title(i.Kind)} ({i.Detail})")));
                     var firstSeen = early.Where(i => !state.IsIgnored(item.Path, i.Kind)).ToList();
                     if (firstSeen.Count > 0) newlyFound.Add((item.Path, RunNotice.What(firstSeen)));
                     continue;
@@ -193,6 +195,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                 var now = FromEmby(item, showOf);
                 await Suggest(item, now, old, suggested, ct).ConfigureAwait(false);
                 had.Issues.AddRange(now);
+                if (had.Stamp == null) had.SizeHint = SizeOf(item);
                 had.Name = DisplayName(item);
                 had.ItemId = item.Id.ToString("N");
                 var fresh = now.Where(i => !before.Contains(i.Kind) && !state.IsIgnored(item.Path, i.Kind)).ToList();
@@ -452,7 +455,7 @@ namespace Emby.MediaHealth.ScheduledTasks
         /// <summary>The findings that come from what Emby says about the file, not from the file itself.</summary>
         internal static readonly HashSet<string> EmbySide = new HashSet<string>
         {
-            Kinds.YearMismatch, Kinds.TitleMismatch, Kinds.EpisodeMismatch, Kinds.EpisodeUnnumbered, Kinds.SeasonFolderMismatch
+            Kinds.YearMismatch, Kinds.TitleMismatch, Kinds.EpisodeMismatch, Kinds.EpisodeRenumbered, Kinds.EpisodeUnnumbered, Kinds.SeasonFolderMismatch
         };
 
         private static void Copy(Issue from, Issue to)
@@ -543,8 +546,13 @@ namespace Emby.MediaHealth.ScheduledTasks
                 title = Metadata.JudgeShowTitle(showFolder, matchedYear, MatchedNames(item));
             if (title != null) found.Add(title);
             if (item is Episode episode)
-                found.AddRange(Episodes.Judge(item.Path, episode.ParentIndexNumber, episode.IndexNumber, episode.IndexNumberEnd));
+                found.AddRange(Episodes.Judge(item.Path, episode.ParentIndexNumber, episode.IndexNumber, episode.IndexNumberEnd, episode.Name));
             return found;
+        }
+
+        private static long SizeOf(BaseItem item)
+        {
+            try { return Math.Max(0, item.Size); } catch (Exception) { return 0; }
         }
 
         private static bool Unchanged(string path, FileResult previous)

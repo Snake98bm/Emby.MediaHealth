@@ -139,3 +139,15 @@ that is fixed and restored.
 - **Deep check** (Settings tab, off by default): decodes each film from start to end, once per file, to find damage in the middle that the start and end tests can't see. Two levels: **Keyframes only** (light on the processor, the disk sets the pace: about 2 to 4 minutes for a 1080p film) and **Full decode** (every picture and all sound: about 10 minutes for a 1080p film, about 50 for 4K). It keeps to the read speed limit, works at low priority, and stands still while anyone is watching, carrying on from where it stopped. Findings are listed only, with roughly how far into the film the first error is.
 - The deep check also lists a film whose picture stops long before its sound does.
 - A time limit per file for the deep check (180 minutes as installed); a file that runs into it is listed as "ran out of time", not as damaged.
+
+## 0.2.17
+
+Fewer findings that aren't problems, from the first full list on a real library (263 files listed, most of them fine):
+
+- **A two-episode file** ("S01E01-E02", "1x17 & 1x18") that Emby lists under either of its numbers is no longer listed.
+- **Same title, other number**: when Emby's title for the episode is the one in the file name, the file is the right episode and only its number is old (TheTVDB renumbers seasons and Emby follows). These get their own group, "File name has an older episode number", with a **rename fix**: the file takes Emby's number, with its .nfo, subtitles, .bif and backups. A season is done together, so S12E16 can become E17 while the old E17 becomes E18. A file is left alone when the number it needs belongs to a file that isn't moving.
+- **Titles differ too**: the line now says so, because there Emby may be showing the wrong episode. No rename is offered for those.
+- **Extras and dated recordings** ("s01extra01", anything under an Extras folder, "2026_12_06" recordings) are no longer listed as episodes without a number.
+- **The same episode twice** is not listed for two files whose names give different titles (one of them is a wrong match, not a copy).
+- A film whose folder year is two years off Emby's, with the very same title, is no longer a wrong-year match.
+- Findings that come from Emby's own data are written to the run log, and the list shows Emby's size for a file that hasn't been read yet (it said 0 GiB).
