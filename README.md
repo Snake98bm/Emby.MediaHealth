@@ -151,3 +151,7 @@ Fewer findings that aren't problems, from the first full list on a real library 
 - **The same episode twice** is not listed for two files whose names give different titles (one of them is a wrong match, not a copy).
 - A film whose folder year is two years off Emby's, with the very same title, is no longer a wrong-year match.
 - Findings that come from Emby's own data are written to the run log, and the list shows Emby's size for a file that hasn't been read yet (it said 0 GiB).
+
+## 0.2.18
+
+- **Drop-down lists** on the page are easier to read: options are black on white and the chosen one is white on green. Before, on a light Emby theme the chosen row looked like the unselected one.
