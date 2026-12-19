@@ -155,7 +155,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             var doubles = Episodes.Duplicates(items.OfType<Episode>().Where(e => e.IndexNumber.HasValue && e.Series != null).Select(e => new EpisodeFile
             {
                 Path = e.Path, Show = e.Series.Id.ToString("N"), Season = e.ParentIndexNumber ?? -1, Episode = e.IndexNumber.Value,
-                Width = e.Width, Height = e.Height, Seconds = e.RunTimeTicks.HasValue ? TimeSpan.FromTicks(e.RunTimeTicks.Value).TotalSeconds : 0
+                Width = e.Width, Height = e.Height, Bytes = SizeOf(e), Seconds = e.RunTimeTicks.HasValue ? TimeSpan.FromTicks(e.RunTimeTicks.Value).TotalSeconds : 0
             }));
             foreach (var known in state.Results)
             {
@@ -466,6 +466,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             to.SuggestYear = from.SuggestYear;
             to.SuggestIds = from.SuggestIds;
             to.SuggestFrom = from.SuggestFrom;
+            to.Asked = from.Asked;
         }
 
         /// <summary>

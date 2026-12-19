@@ -116,8 +116,13 @@ public class EpisodeTests
         Assert.Equal(2, found.Count);
         var issue = found[P("Season 04", "Show S04E02.mkv")];
         Assert.Equal(Kinds.DuplicateEpisode, issue.Kind);
-        Assert.Equal("S04E02 (1920x1080, 21 min 40 s) is also in \"Show S04E02 copy.mkv\" (1920x1080, 1 min)", issue.Detail);
-        Assert.False(Kinds.CanFix(issue.Kind));
+        Assert.Equal("S04E02 (1920x1080, 21 min 40 s) is also in \"Show S04E02 copy.mkv\" (1920x1080, 1 min). Suggested: keep this one, the higher quality (the full length, 21 min 40 s against 1 min).", issue.Detail);
+        Assert.Equal(new[] { P("Season 04", "Show S04E02 copy.mkv") }, issue.Others);
+        Assert.StartsWith("S04E02 (1920x1080, 1 min) is also in \"Show S04E02.mkv\" (1920x1080, 21 min 40 s). Suggested: delete this one and keep \"Show S04E02.mkv\"", found[P("Season 04", "Show S04E02 copy.mkv")].Detail);
+        // A delete is offered, from the button only: never part of the fixes a scheduled run makes.
+        Assert.True(Kinds.CanFix(issue.Kind));
+        Assert.Equal(FixWhat.Delete, FixRunner.For(issue.Kind));
+        Assert.Equal(FixWhat.None, FixRunner.For(issue.Kind) & FixWhat.All);
     }
 
     [Fact]

@@ -175,7 +175,9 @@ public class ChecksTests
         Assert.Equal(FixWhat.PixelShape, FixRunner.For(Kinds.SarOdd));
         Assert.Equal(FixWhat.SilentTail, FixRunner.For(Kinds.AudioTailSilent));
         Assert.Equal(FixWhat.None, FixRunner.For(Kinds.AudioTailSound));
-        Assert.Equal(FixWhat.All, FixRunner.For(new[] { new Issue(Kinds.SarMismatch, ""), new Issue(Kinds.AudioTailSilent, ""), new Issue(Kinds.Zeroed, "") }));
+        // A damaged file can be deleted from its button; that is never among the fixes a run makes by itself.
+        Assert.Equal(FixWhat.All | FixWhat.Delete, FixRunner.For(new[] { new Issue(Kinds.SarMismatch, ""), new Issue(Kinds.AudioTailSilent, ""), new Issue(Kinds.Zeroed, "") }));
+        Assert.False(FixWhat.All.HasFlag(FixWhat.Delete));
         foreach (var k in Kinds.All) Assert.Equal(Kinds.CanFix(k.Kind), Kinds.FixNote(k.Kind) != null);
     }
 

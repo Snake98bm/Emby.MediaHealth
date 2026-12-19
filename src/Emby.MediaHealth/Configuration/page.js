@@ -155,7 +155,7 @@ define(['loading'], function (loading) {
                     }
                     return h('tr', { class: f.Ignored ? 'mh-ignored' : '' }, [
                         h('td', {}, [tick]),
-                        h('td', {}, [itemLink(f), h('div', { class: 'mh-path', text: f.Path + ' (' + f.SizeGiB + ' GiB)' })]),
+                        h('td', {}, [itemLink(f), h('div', { style: 'font-weight:600;word-break:break-all', text: String(f.Path || '').split(/[\\/]/).pop() }), h('div', { class: 'mh-path', text: f.Path + ' (' + f.SizeGiB + ' GiB)' })]),
                         h('td', {}, [h('div', { text: f.Detail })].concat(extra)),
                         h('td', {}, [ignore])
                     ]);
@@ -164,6 +164,7 @@ define(['loading'], function (loading) {
                 function send(action) {
                     var paths = Array.prototype.map.call(table.querySelectorAll('input[data-fix]:checked'), function (c) { return c.getAttribute('data-path'); });
                     if (!paths.length) return;
+                    if (g.Confirm && !action && !window.confirm(g.Confirm + ' (' + paths.length + ')')) return;
                     post('MediaHealth/Fix', { Paths: paths.join('\n'), Kind: g.Kind, Action: action }).then(function (r) {
                         Array.prototype.forEach.call(table.querySelectorAll('input[data-path]:checked'), function (c) { c.checked = false; });
                         draw(r);

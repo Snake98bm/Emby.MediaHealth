@@ -35,6 +35,9 @@ namespace Emby.MediaHealth.Core
 
         /// <summary>The backup of an earlier file with this name: the file was replaced by a new copy since.</summary>
         public bool Superseded { get; set; }
+
+        /// <summary>The backup of a deleted film: its folder goes with it once this backup is cleaned up.</summary>
+        public bool RemoveFolder { get; set; }
     }
 
     /// <summary>What the last check found in one file.</summary>

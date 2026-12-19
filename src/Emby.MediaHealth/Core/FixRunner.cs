@@ -25,6 +25,8 @@ namespace Emby.MediaHealth.Core
         Match = 32,
         /// <summary>The file renamed to Emby's episode number: from the Fix button only.</summary>
         Episode = 64,
+        /// <summary>The file deleted (with a backup): a damaged file or a second copy, from the button only.</summary>
+        Delete = 128,
         All = PixelShape | SilentTail
     }
 
@@ -64,6 +66,7 @@ namespace Emby.MediaHealth.Core
             : kind == Kinds.YearMismatch ? FixWhat.Year
             : kind == Kinds.TitleMismatch ? FixWhat.Title
             : kind == Kinds.EpisodeRenumbered ? FixWhat.Episode
+            : MediaRemover.CanDelete(kind) ? FixWhat.Delete
             : FixWhat.None;
 
         public static FixWhat For(IEnumerable<Issue> issues) => issues.Aggregate(FixWhat.None, (w, i) => w | For(i.Kind));
@@ -225,6 +228,17 @@ namespace Emby.MediaHealth.Core
                         state.Backups.Remove(b);
                         removed++;
                         log.Info($"Deleted old backup {b.BackupPath}");
+                        if (b.RemoveFolder)
+                        {
+                            // The backup of a film deleted from the list was the last thing holding its folder.
+                            var dir = System.IO.Path.GetDirectoryName(b.OriginalPath);
+                            try
+                            {
+                                var kept = MediaRemover.RemoveFolder(dir);
+                                log.Info(kept == null ? $"Removed the deleted film's folder {dir}" : $"The deleted film's folder {dir} stays: {kept}");
+                            }
+                            catch (Exception ex) { log.Warn($"Couldn't remove the folder {dir}: {ex.Message}"); }
+                        }
                         break;
                     default:
                         log.Warn($"Kept old backup {b.BackupPath}: {why}");

@@ -250,6 +250,9 @@ namespace Emby.MediaHealth
         /// <summary>What the Fix button does for this kind; null when the plugin can't fix it.</summary>
         public string FixNote { get; set; }
 
+        /// <summary>A question to ask before the group's button does its work (a delete); null for none.</summary>
+        public string Confirm { get; set; }
+
         /// <summary>What the Re-match button does; null when no file in the group has a suggested match.</summary>
         public string MatchNote { get; set; }
 
@@ -437,6 +440,7 @@ namespace Emby.MediaHealth
             var match = string.Equals(request.Action, "match", StringComparison.OrdinalIgnoreCase);
             if (match && what != FixWhat.Year && what != FixWhat.Title) return Build(false, "Nothing to do: only a wrong match can be matched again.");
             var known = paths.Where(p => state.Results.TryGetValue(p, out var r) && r.Issues.Any(i => FixRunner.For(i.Kind) == what
+                && (what != FixWhat.Delete || i.Kind == request.Kind)
                 && (!match || i.SuggestIds != null && i.SuggestIds.Count > 0))).ToList();
             if (match) what = FixWhat.Match;
             if (known.Count == 0) return Build(false, "Nothing to fix: none of those files are on the list. Click Refresh.");
@@ -585,7 +589,7 @@ namespace Emby.MediaHealth
         internal static bool Fixable(string kind, string path, string video)
         {
             if (kind == Kinds.AudioTailSilent) return TailTrimmer.CannotFix(path) == null;
-            if (kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken || kind == Kinds.YearMismatch || kind == Kinds.TitleMismatch || kind == Kinds.EpisodeRenumbered) return true;
+            if (kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken || kind == Kinds.YearMismatch || kind == Kinds.TitleMismatch || kind == Kinds.EpisodeRenumbered || MediaRemover.CanDelete(kind)) return true;
             var codec = (video ?? "").Split(' ')[0];
             return SarFixer.CannotFix(path, codec) == null;
         }
@@ -626,13 +630,16 @@ namespace Emby.MediaHealth
                     MatchNote = g.Any(x => x.Issue.SuggestIds != null && x.Issue.SuggestIds.Count > 0) ? Kinds.MatchNote : null,
                     FixLabel = g.Key == Kinds.YearMismatch ? "Rename ticked folders to Emby's year"
                         : g.Key == Kinds.TitleMismatch ? "Rename ticked folders to Emby's title"
-                        : g.Key == Kinds.EpisodeRenumbered ? "Rename ticked files to Emby's episode number" : "Fix ticked files",
+                        : g.Key == Kinds.EpisodeRenumbered ? "Rename ticked files to Emby's episode number"
+                        : g.Key == Kinds.DuplicateEpisode ? "Delete ticked files (the other copy stays)"
+                        : MediaRemover.CanDelete(g.Key) ? "Delete ticked files" : "Fix ticked files",
+                    Confirm = MediaRemover.CanDelete(g.Key) ? "Delete the ticked files?" : null,
                     Items = g.OrderBy(x => x.Path, StringComparer.OrdinalIgnoreCase).Select(x => new FindingDto
                     {
                         Path = x.Path,
                         Name = x.Result.Name,
                         ItemId = x.Result.ItemId,
-                        Detail = x.Issue.Detail,
+                        Detail = x.Issue.Detail + (x.Issue.Asked != null ? " " + x.Issue.Asked : ""),
                         SizeGiB = Math.Round((x.Result.Stamp?.Size ?? x.Result.SizeHint) / 1073741824.0, 1),
                         Ignored = x.Ignored,
                         CanFix = Kinds.CanFix(g.Key) && !state.IsRestored(x.Path) && Fixable(g.Key, x.Path, x.Result.Video),
