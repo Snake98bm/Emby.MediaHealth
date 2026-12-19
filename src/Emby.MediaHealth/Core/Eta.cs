@@ -19,6 +19,25 @@ namespace Emby.MediaHealth.Core
         }
 
         /// <summary>
+        /// What is left, going by the last hour's pace, with the whole run's average beside it when the two are far
+        /// apart: a run that was fast all night and slow all morning is neither, and the last hour says most about
+        /// the next one. Bytes only: null when the sizes aren't known or the last hour got nothing done.
+        /// </summary>
+        /// <param name="recentSeconds">How long ago the earlier reading was taken (about an hour).</param>
+        /// <param name="recentBytes">Bytes done since that reading.</param>
+        public static string Recent(TimeSpan elapsed, long doneBytes, long leftBytes, double recentSeconds, long recentBytes, DateTime now)
+        {
+            if (leftBytes <= 0 || doneBytes <= 0 || recentBytes <= 0 || recentSeconds < 1800 || elapsed.TotalSeconds <= 0) return null;
+            double cap = TimeSpan.FromDays(365).TotalSeconds;
+            var byRecent = TimeSpan.FromSeconds(Math.Min(leftBytes / (recentBytes / recentSeconds), cap));
+            var byRun = TimeSpan.FromSeconds(Math.Min(leftBytes / (doneBytes / elapsed.TotalSeconds), cap));
+            var text = $"about {Span(byRecent)} left at the last hour's pace, finishing around {When(now + byRecent, now)}";
+            var ratio = byRecent.TotalSeconds / Math.Max(1, byRun.TotalSeconds);
+            if (ratio > 1.25 || ratio < 0.8) text += $" ({Span(byRun)} at this run's average: the pace has changed, so take it as a range)";
+            return text;
+        }
+
+        /// <summary>
         /// The first minutes of a run, before it has a pace of its own: by the pace of the run before when one is on
         /// record, else a line saying when an estimate comes. Null when nothing is left.
         /// </summary>
