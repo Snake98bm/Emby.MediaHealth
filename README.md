@@ -161,3 +161,8 @@ Fewer findings that aren't problems, from the first full list on a real library 
 - Both deletes ask first, are from the button only (never part of a scheduled run), and keep the deleted file as a backup the way the Backups tab is set, so **Restore** brings it back until backups are cleaned up. With backups set to None the file is gone at once.
 - **Every line shows the file's name with its extension** above the full path.
 - **Re-match**: the item's name and year are now set to the suggested title before Emby fetches, because a metadata provider with no id of its own searched by the old name and found the old film again. The finding also stays listed, marked "Re-match asked", until Emby really shows the new title; before, it left the list the moment Emby was asked.
+
+## 0.2.19
+
+- **Time left goes by the last hour**, not the whole run: a check that ran fast all night and slow all morning showed the average of the two, which was neither. When the last hour and the run's average are far apart, both are shown, as a range.
+- **Specials named without a number** are no longer listed as the same episode twice when their names differ: a film and its "Introduction", or another film Emby gave the same number (11 Babylon 5 files).

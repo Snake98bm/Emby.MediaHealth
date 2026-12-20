@@ -246,6 +246,8 @@ namespace Emby.MediaHealth.ScheduledTasks
             long doneBytes = 0;
             var counted = 0;
             Left = Eta.Early(state.PaceBytesPerSecond, allBytes, due.Count, DateTime.Now);
+            // Readings of (seconds into the run, bytes done), a few minutes apart, for the last hour's pace.
+            var readings = new Queue<(double At, long Bytes)>();
 
             for (var n = 0; n < due.Count; n++)
             {
@@ -255,6 +257,12 @@ namespace Emby.MediaHealth.ScheduledTasks
                     while (counted < n) doneBytes += sizes[counted++];
                     var live = Eta.Left(started.Elapsed, doneBytes, allBytes - doneBytes, n, due.Count - n, DateTime.Now);
                     if (live != null && doneBytes > 0) state.PaceBytesPerSecond = doneBytes / started.Elapsed.TotalSeconds;
+                    var at = started.Elapsed.TotalSeconds;
+                    if (readings.Count == 0 || at - readings.Last().At >= 300) readings.Enqueue((at, doneBytes));
+                    // The oldest reading kept is the newest one that is an hour old or more.
+                    while (readings.Count > 1 && at - readings.ElementAt(1).At >= 3600) readings.Dequeue();
+                    if (live != null && at - readings.Peek().At >= 1800)
+                        live = Eta.Recent(started.Elapsed, doneBytes, allBytes - doneBytes, at - readings.Peek().At, doneBytes - readings.Peek().Bytes, DateTime.Now) ?? live;
                     Left = live ?? Eta.Early(state.PaceBytesPerSecond, allBytes - doneBytes, due.Count - n, DateTime.Now);
                 }
                 if (ct.IsCancellationRequested) { summary.Stopped = true; summary.StopReason = "stopped"; break; }

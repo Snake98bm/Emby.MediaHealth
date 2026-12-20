@@ -230,10 +230,22 @@ namespace Emby.MediaHealth.Core
         /// <summary>
         /// Two files whose names give two different episode titles are not the same episode twice, whatever number Emby
         /// has for them: Emby matched one of them wrong (ALF "Tequila" and "We Are Family" both as S02E25). A two-part
-        /// file whose title opens with the other's is left in.
+        /// file whose title opens with the other's is left in. Two names with no number in them are compared whole.
         /// </summary>
         public static bool DifferentTitles(string a, string b)
         {
+            // Neither name carries a number (specials are often filed that way): the names themselves are the
+            // titles, and two different names are two different things. Babylon 5's "The Gathering.mkv" and
+            // "B5 - The Gathering Introduction.mkv" both sit under S00E01, and "Legend Of The Rangers" was numbered
+            // as "A Call To Arms" (Dec 2026).
+            var na = Path.GetFileNameWithoutExtension(a ?? "");
+            var nb = Path.GetFileNameWithoutExtension(b ?? "");
+            if (Tagged(na, out _) == null && Tagged(nb, out _) == null)
+            {
+                var wa = Metadata.Words(Label.Replace(na, " "));
+                var wb = Metadata.Words(Label.Replace(nb, " "));
+                if (wa.Count > 0 && wb.Count > 0) return !wa.SequenceEqual(wb);
+            }
             var x = Metadata.Words(FileTitle(a));
             var y = Metadata.Words(FileTitle(b));
             if (x.Count == 0 || y.Count == 0) return false;

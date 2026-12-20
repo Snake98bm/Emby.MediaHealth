@@ -166,6 +166,15 @@ public class LogsAndCleanupTests
         var now = new DateTime(2026, 12, 18, 10, 0, 0);
         Assert.Null(Eta.Left(TimeSpan.FromMinutes(2), 10, 90, 1, 9, now));
         Assert.Null(Eta.Early(100, 1000, 0, now));
+        // Dec 19 2026: 241 GiB/h all night, 39 GiB/h all morning; the page said 47 h from the average of the two.
+        const long GiB = 1073741824;
+        Assert.Equal("about 7 days 16 h left at the last hour's pace, finishing around 26 Dec 02:44 (1 day 23 h at this run's average: the pace has changed, so take it as a range)",
+            Eta.Recent(TimeSpan.FromHours(15.35), 2334 * GiB, 7205 * GiB, 3600, 39 * GiB, now));
+        // A steady run reads as one figure.
+        Assert.Equal("about 2 h 0 min left at the last hour's pace, finishing around 12:00", Eta.Recent(TimeSpan.FromHours(3), 300 * GiB, 200 * GiB, 3600, 100 * GiB, now));
+        // Nothing done in the last hour, or too short a stretch: no figure from it.
+        Assert.Null(Eta.Recent(TimeSpan.FromHours(3), 300 * GiB, 200 * GiB, 3600, 0, now));
+        Assert.Null(Eta.Recent(TimeSpan.FromHours(3), 300 * GiB, 200 * GiB, 600, 10 * GiB, now));
         Assert.Equal("time left shown after about 5 minutes of checking", Eta.Early(0, 1000, 3, now));
         Assert.Equal("about 2 h 0 min left at the last run's pace, finishing around 12:00", Eta.Early(100, 720000, 3, now));
         Assert.Equal("about 9 h 0 min left at this pace, finishing around 19:00", Eta.Left(TimeSpan.FromHours(1), 10, 90, 5, 5, now));
