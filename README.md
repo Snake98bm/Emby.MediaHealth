@@ -165,3 +165,4 @@ Fewer findings that aren't problems, from the first full list on a real library 
 ## 0.2.19
 
 - **Time left goes by the last hour**, not the whole run: a check that ran fast all night and slow all morning showed the average of the two, which was neither. When the last hour and the run's average are far apart, both are shown, as a range.
+- **Specials named without a number** are no longer listed as the same episode twice when their names differ: a film and its "Introduction", or another film Emby gave the same number (11 Babylon 5 files).

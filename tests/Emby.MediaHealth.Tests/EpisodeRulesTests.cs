@@ -99,6 +99,11 @@ public class EpisodeRulesTests : IDisposable
         EpisodeFile E(string name) => new EpisodeFile { Path = P("Season 02", name), Show = "alf", Season = 2, Episode = 25, Width = 640, Height = 480 };
         // Emby has all three as S02E25: two of them are wrong matches, not doubles.
         Assert.Empty(Episodes.Duplicates(new[] { E("ALF - S02E24 - Tequila.mkv"), E("ALF - S02E25 - We Are Family.mkv"), E("ALF - S02E26 - Varsity Drag.mkv") }));
+        // Specials named without a number: a film and its introduction, and another film Emby gave the same number.
+        EpisodeFile S(string name, double minutes) => new EpisodeFile { Path = P("Specials", name), Show = "b5", Season = 0, Episode = 5, Width = 720, Height = 480, Seconds = minutes * 60 };
+        Assert.Empty(Episodes.Duplicates(new[] { S("A Call To Arms.mkv", 93.7), S("B5 - A Call To Arms Introduction.mkv", 3.7), S("Babylon 5 - Legend Of The Rangers.mkv", 89.9) }));
+        // The same unnumbered name twice (another container, a version word aside) is still a double.
+        Assert.Equal(2, Episodes.Duplicates(new[] { S("A Call To Arms.mkv", 93.7), S("A Call To Arms.mp4", 93.7) }).Count);
         // The same title under an old and a new number is a real double.
         Assert.Equal(2, Episodes.Duplicates(new[] { E("MythBusters - S2010E24 - Mini Myth Madness.mkv"), E("MythBusters - S2010E17 - Mini Myth Madness.mkv") }).Count);
         // A two-part file whose title opens with the single file's.
