@@ -277,6 +277,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             };
             if (deepLevel > 0) log.Info($"Deep check: {DeepCheck.Words(deepLevel)}, once per file" + (split ? ", in a queue of its own" : ""));
             var summary = new RunSummary { LogFile = log.FileName };
+            _scannedNow.Clear();
             var lastSave = DateTime.UtcNow;
             // Every queue's place is on disk at most half a minute behind.
             void SaveNow()
@@ -476,7 +477,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                 var fixNow = auto & FixRunner.For(r.Issues.Where(i => !state.IsIgnored(item.Path, i.Kind)));
                 Let();
                 // Its deep check comes in the deep queue, once the scan has let go of the file.
-                if (split && r.Stamp != null && DeepCheck.Wanted(cfg.DeepCheck, r.Deep)) deepQueue.Enqueue(item);
+                if (split && r.Stamp != null && DeepCheck.Wanted(cfg.DeepCheck, r.Deep)) { _scannedNow[item.Path] = true; deepQueue.Enqueue(item); }
 
                 if (fixNow != FixWhat.None)
                 {
@@ -541,7 +542,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             plugin.Slots.MustWait = null;
 
             Hold();
-            summary.Left = items.Count(i => !plugin.WasRenamed(i.Path) && IsDue(state, i.Path, cfg));
+            summary.Left = items.Count(i => !plugin.WasRenamed(i.Path) && (state.Results.ContainsKey(i.Path) || System.IO.File.Exists(i.Path)) && IsDue(state, i.Path, cfg));
             summary.FinishedUtc = DateTime.UtcNow;
             state.LastRun = summary;
             Save(plugin, state);
@@ -566,7 +567,10 @@ namespace Emby.MediaHealth.ScheduledTasks
         }
 
         /// <summary>Puts a deep check's result on the file's record. Called with the list of results held.</summary>
-        private static void ApplyDeep(HealthState state, string path, List<Issue> deep, int level, RunSummary summary, List<(string Path, string What)> found, ILogger log)
+        // Files the scan read in this run before handing them to the deep check queue.
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _scannedNow = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        private static void ApplyDeep(HealthState state, string path, List<Issue> deep, int level, RunSummary summary, List<(string Path, string What)> found, ILogger log, bool scannedNow = false)
         {
             if (deep == null)
             {
@@ -577,11 +581,13 @@ namespace Emby.MediaHealth.ScheduledTasks
             if (!state.Results.TryGetValue(path, out var record)) return;
             var had = new HashSet<string>(record.Issues.Select(i => i.Kind));
             record.Issues.RemoveAll(i => DeepCheck.IsDeepKind(i.Kind));
+            var hadOthers = record.Issues.Count > 0;
             record.Issues.AddRange(deep);
             record.Deep = DeepCheck.Name(level);
-            summary.Checked++;
+            // A file the scan read in this same run is counted there already.
+            if (!scannedNow) summary.Checked++;
             if (deep.Count == 0) return;
-            summary.WithProblems++;
+            if (!scannedNow || !hadOthers) summary.WithProblems++;
             log.Info($"{path}: " + string.Join("; ", deep.Select(i => $"{Kinds.Title(i.Kind)} ({i.Detail})")));
             var freshDeep = deep.Where(i => !had.Contains(i.Kind) && !state.IsIgnored(path, i.Kind)).ToList();
             if (freshDeep.Count > 0) found.Add((path, RunNotice.What(freshDeep)));
@@ -631,7 +637,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                         if (!wanted) continue;
                         DeepNow = $"{done + 1} done, {queue.Count} to go: {item.Path}";
                         var deep = await checker.DeepOnly(item.Path, tailListed, Options(cfg, plugin, level), file.Token).ConfigureAwait(false);
-                        lock (plugin.StateGate) ApplyDeep(state, item.Path, deep, level, summary, found, log);
+                        lock (plugin.StateGate) ApplyDeep(state, item.Path, deep, level, summary, found, log, _scannedNow.ContainsKey(item.Path));
                         done++;
                         saveNow();
                     }

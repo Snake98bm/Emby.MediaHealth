@@ -252,6 +252,11 @@ namespace Emby.MediaHealth
 
         // Re-checks asked for all at once ("Check all listed files again"): they go behind single clicks.
         private readonly HashSet<string> _bulk = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // When each waiting file was clicked, so the queues run in click order.
+        private readonly Dictionary<string, long> _clicked = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private long _clickSeq;
+
+        private long ClickedAt(string path) => _clicked.TryGetValue(path, out var at) ? at : long.MaxValue;
 
         internal void QueueFixes(IEnumerable<KeyValuePair<string, FixWhat>> fixes, bool bulk = false)
         {
@@ -261,6 +266,7 @@ namespace Emby.MediaHealth
                 {
                     var isNew = !_fixQueue.TryGetValue(f.Key, out var had);
                     _fixQueue[f.Key] = (isNew ? FixWhat.None : had) | f.Value;
+                    if (isNew) _clicked[f.Key] = _clickSeq++;
                     // A single click on a file that waits with the others moves it up.
                     if (bulk && isNew) _bulk.Add(f.Key); else if (!bulk) _bulk.Remove(f.Key);
                 }
@@ -279,6 +285,7 @@ namespace Emby.MediaHealth
             {
                 _fixQueue.Clear();
                 _bulk.Clear();
+                _clicked.Clear();
                 _inHand.Clear();
                 _restoreQueue = new List<string>();
                 SaveQueue();
@@ -357,7 +364,7 @@ namespace Emby.MediaHealth
         internal List<string> WaitingFixes(bool rechecks)
         {
             lock (_fixLock)
-                return _fixQueue.Where(f => (f.Value == FixWhat.Recheck) == rechecks).OrderBy(f => _bulk.Contains(f.Key) ? 1 : 0)
+                return _fixQueue.Where(f => (f.Value == FixWhat.Recheck) == rechecks).OrderBy(f => _bulk.Contains(f.Key) ? 1 : 0).ThenBy(f => ClickedAt(f.Key))
                     .Select(f => ScheduledTasks.FixMediaTask.QueueLine(f.Key, f.Value)).ToList();
         }
 
@@ -367,15 +374,16 @@ namespace Emby.MediaHealth
             var taken = new Dictionary<string, FixWhat>(StringComparer.OrdinalIgnoreCase);
             lock (_fixLock)
             {
-                var mine = _fixQueue.Where(f => (f.Value == FixWhat.Recheck) == rechecks).ToList();
+                var mine = _fixQueue.Where(f => (f.Value == FixWhat.Recheck) == rechecks).OrderBy(f => ClickedAt(f.Key)).ToList();
                 // Re-checks are taken one at a time, a single click before the files queued all at once, so a click
                 // never waits behind hundreds of files.
-                if (rechecks) mine = mine.OrderBy(f => _bulk.Contains(f.Key) ? 1 : 0).Take(1).ToList();
+                if (rechecks) mine = mine.OrderBy(f => _bulk.Contains(f.Key) ? 1 : 0).ThenBy(f => ClickedAt(f.Key)).Take(1).ToList();
                 foreach (var f in mine)
                 {
                     taken[f.Key] = f.Value;
                     _inHand[f.Key] = f.Value;
                     _fixQueue.Remove(f.Key);
+                    _clicked.Remove(f.Key);
                     _bulk.Remove(f.Key);
                 }
             }

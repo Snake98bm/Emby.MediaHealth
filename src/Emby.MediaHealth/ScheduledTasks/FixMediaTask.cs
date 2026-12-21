@@ -82,11 +82,23 @@ namespace Emby.MediaHealth.ScheduledTasks
             }
         }
 
+        private int _lanesBusy;
+
         private async Task Lane(Plugin plugin, HealthState state, bool rechecks, CancellationToken ct, IProgress<double> progress)
         {
             await Task.Yield();
-            while (!ct.IsCancellationRequested
-                   && await new FixWork(_ffmpeg, _json, _emby, _library, _providers, _files).RunQueued(plugin, state, ct, rechecks ? null : progress, rechecks).ConfigureAwait(false)) { }
+            while (!ct.IsCancellationRequested)
+            {
+                System.Threading.Interlocked.Increment(ref _lanesBusy);
+                bool did;
+                try { did = await new FixWork(_ffmpeg, _json, _emby, _library, _providers, _files).RunQueued(plugin, state, ct, rechecks ? null : progress, rechecks).ConfigureAwait(false); }
+                finally { System.Threading.Interlocked.Decrement(ref _lanesBusy); }
+                if (did) continue;
+                // Nothing for this queue right now. While the other queue still works, keep looking: a re-check
+                // clicked during a long fix must start beside it, not after it.
+                if (System.Threading.Volatile.Read(ref _lanesBusy) == 0) break;
+                try { await Task.Delay(500, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
+            }
         }
     }
 
