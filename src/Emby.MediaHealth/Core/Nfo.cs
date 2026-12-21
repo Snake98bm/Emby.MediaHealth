@@ -26,12 +26,24 @@ namespace Emby.MediaHealth.Core
             yield return Path.Combine(dir, "movie.nfo");
         }
 
+        private const string Empty = "it is empty";
+
+        /// <summary>
+        /// Findings made before 0.5.2 listed an empty .nfo under "can't be read": they move to the group for empty
+        /// ones, so the list is right before the file's next check.
+        /// </summary>
+        public static void Regroup(IEnumerable<Issue> issues)
+        {
+            foreach (var i in issues)
+                if (i.Kind == Kinds.NfoBroken && i.Detail != null && i.Detail.EndsWith(": " + Empty, StringComparison.Ordinal)) i.Kind = Kinds.NfoEmpty;
+        }
+
         public static Issue Judge(string videoPath)
         {
             foreach (var nfo in For(videoPath))
             {
                 var why = FileProblem(nfo);
-                if (why != null) return new Issue(Kinds.NfoBroken, $"{Path.GetFileName(nfo)}: {why}");
+                if (why != null) return new Issue(why == Empty ? Kinds.NfoEmpty : Kinds.NfoBroken, $"{Path.GetFileName(nfo)}: {why}");
             }
             return null;
         }
@@ -58,7 +70,7 @@ namespace Emby.MediaHealth.Core
             {
                 var info = new FileInfo(nfo);
                 if (!info.Exists || info.Length > MaxBytes) return null;
-                return info.Length == 0 ? "it is empty" : Problem(File.ReadAllBytes(nfo));
+                return info.Length == 0 ? Empty : Problem(File.ReadAllBytes(nfo));
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
@@ -79,7 +91,7 @@ namespace Emby.MediaHealth.Core
         {
             if (content.Length > 0 && content.All(b => b == 0)) return "it holds only zeros";
             var text = Decode(content).Trim('﻿', ' ', '\t', '\r', '\n', '\0');
-            if (text.Length == 0) return "it is empty";
+            if (text.Length == 0) return Empty;
             // Not XML from its first character: a release note or a bare link, which Emby doesn't treat as metadata.
             if (text[0] != '<') return null;
             var first = Parse(text);

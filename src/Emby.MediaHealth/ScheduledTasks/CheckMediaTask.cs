@@ -208,6 +208,9 @@ namespace Emby.MediaHealth.ScheduledTasks
             // Started because Emby added files: only the ones never read; re-checks wait for the scheduled run.
             var newOnly = plugin.TakeNewFilesOnly();
             var due = items.Where(i => newOnly ? IsNew(state, i.Path) : IsDue(state, i.Path, cfg)).ToList();
+            // The order chosen in Settings: library by library, and within one by folder name.
+            var place = Libraries.Ranker(LibraryList(_library), cfg.LibraryOrder);
+            due = due.OrderBy(i => place(i.Path)).ThenBy(i => i.Path, StringComparer.OrdinalIgnoreCase).ToList();
             if (cfg.Libraries != null && cfg.Libraries.Any(l => !string.IsNullOrWhiteSpace(l))) log.Info("Only the libraries ticked in Settings are checked");
             log.Info(newOnly
                 ? $"MediaHealth: started for files Emby has just added. {items.Count} files in the library, {due.Count} new to check now"
@@ -655,7 +658,8 @@ namespace Emby.MediaHealth.ScheduledTasks
             try
             {
                 return library.GetVirtualFolders()
-                    .Select(f => new LibraryInfo { Id = f.ItemId, Name = f.Name, Locations = f.Locations ?? new string[0] })
+                    .Select(f => new LibraryInfo { Id = f.ItemId, Name = f.Name, Locations = f.Locations ?? new string[0], Kind = f.CollectionType })
+                    .Where(Libraries.HoldsFiles)
                     .OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase).ToList();
             }
             catch (Exception) { return new List<LibraryInfo>(); }

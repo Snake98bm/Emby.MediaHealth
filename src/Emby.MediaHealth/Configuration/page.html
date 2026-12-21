@@ -27,6 +27,13 @@
         #mediaHealthPage table { width: 100%; border-collapse: collapse; font-size: .92em; }
         #mediaHealthPage td, #mediaHealthPage th { text-align: left; padding: .45em .6em; border-top: 1px solid var(--mh-line); vertical-align: top; }
         #mediaHealthPage .mh-fixnow { margin:.5em 0; padding:.5em .8em; border-left:3px solid #52b54b; background:rgba(82,181,75,.12); word-break:break-all; }
+        #mediaHealthPage .mh-sect { margin: .2em 0 .6em; }
+        #mediaHealthPage .mh-cat { margin: 1.4em 0 .4em; padding-bottom: .25em; border-bottom: 1px solid rgba(128,128,128,.4); }
+        #mediaHealthPage .mh-cat:first-child { margin-top: .2em; }
+        #mediaHealthPage .mh-multi { display: inline-block; margin-top: .35em; padding: .15em .55em; border-radius: .3em; background: #b26a00; color: #fff; font-size: .88em; }
+        #mediaHealthPage tr.mh-multirow > td:first-child { box-shadow: inset 4px 0 0 #b26a00; }
+        #mediaHealthPage .mh-librow { display: flex; align-items: center; gap: .5em; padding: .15em 0; }
+        #mediaHealthPage .mh-librow .mh-check { margin: 0; flex: 1; }
         #mediaHealthPage .mh-suggest { margin-top:.3em; font-size:.92em; }
         #mediaHealthPage .mh-nfo { white-space:pre-wrap; word-break:break-all; max-height:16em; overflow:auto; margin:.4em 0 0; padding:.5em; background:rgba(0,0,0,.25); font-size:.85em; }
         #mediaHealthPage .mh-btn[disabled] { opacity:.45; cursor:default; }
@@ -134,11 +141,14 @@
       </div>
       <div class="mh-panel" data-panel="settings">
         <form id="mhSettings">
-          <label class="mh-check"><input type="checkbox" name="CheckMovies"> Check movies</label>
-          <label class="mh-check"><input type="checkbox" name="CheckEpisodes"> Check TV episodes</label>
-          <div class="mh-field"><label>Libraries to check</label>
+          <h3 class="mh-sect">What to check</h3>
+          <div class="mh-field"><label>Libraries to check, in this order</label>
             <div id="mhLibraries" class="mh-scroll"></div>
-            <div class="mh-help">Untick a library to leave it out, for example Live TV recordings. Files in a library that is left out are not read, and what was listed for them comes off the Problems tab at the next run. With every box ticked, libraries added later are checked too.</div></div>
+            <div class="mh-help">A ticked library is checked, an unticked one is left out (for example Live TV recordings). The check goes through them from the top down: use the arrows to put the library you want done first at the top. Within a library the files go by folder name. Files in a library that is left out are not read, and what was listed for them comes off the Problems tab at the next run. With every box ticked, libraries added later are checked too. Collections and Playlists are not on the list: they hold no files of their own.</div></div>
+          <div class="mh-field"><label>In those libraries, check</label>
+            <label class="mh-check"><input type="checkbox" name="CheckMovies"> Movies</label>
+            <label class="mh-check"><input type="checkbox" name="CheckEpisodes"> TV episodes</label>
+            <div class="mh-help">These two go on top of the library list: a file is checked when its library is ticked above and its kind is ticked here. Untick one to leave every movie, or every episode, out in all libraries.</div></div>
           <div class="mh-field"><label>Skip these file types</label><input type="text" name="SkipExtensions" placeholder=".ts"><div class="mh-help">Files of these types are not checked and come off the Problems tab at the next run. For TV recordings enter .ts. Several are separated by spaces or commas, for example: .ts .m2ts. Leave empty to check every type.</div></div>
           <label class="mh-check"><input type="checkbox" name="CheckNewFiles"> Check new files when Emby adds them</label>
           <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">About five minutes after Emby has added a new movie or episode, the check starts by itself and reads only the files it has never read. Re-checks of older files stay with the scheduled run. It still waits while anyone is watching, when that is ticked below.</div>

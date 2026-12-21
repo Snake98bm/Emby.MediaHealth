@@ -16,6 +16,9 @@ namespace Emby.MediaHealth
         /// </summary>
         public string[] Libraries { get; set; } = new string[0];
 
+        /// <summary>Library ids in the order they are checked (the Settings list, top first); empty = by name.</summary>
+        public string[] LibraryOrder { get; set; } = new string[0];
+
         /// <summary>File types left out of the check, such as ".ts" for TV recordings: separated by spaces or commas, the dot is optional.</summary>
         public string SkipExtensions { get; set; } = "";
 

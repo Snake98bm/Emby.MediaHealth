@@ -155,7 +155,11 @@ namespace Emby.MediaHealth.Core
                 if (!File.Exists(_path)) return new HealthState();
                 var state = _json.DeserializeFromFile<HealthState>(_path) ?? new HealthState();
                 state.Results = new Dictionary<string, FileResult>(state.Results ?? new Dictionary<string, FileResult>(), StringComparer.OrdinalIgnoreCase);
-                foreach (var r in state.Results.Values) r.Issues = r.Issues ?? new List<Issue>();
+                foreach (var r in state.Results.Values)
+                {
+                    r.Issues = r.Issues ?? new List<Issue>();
+                    Nfo.Regroup(r.Issues);
+                }
                 state.Ignored = state.Ignored ?? new List<string>();
                 state.Backups = state.Backups ?? new List<BackupEntry>();
                 state.Restored = state.Restored ?? new List<string>();

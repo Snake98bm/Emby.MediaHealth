@@ -121,7 +121,17 @@ define(['loading'], function (loading) {
             box.style.minHeight = box.offsetHeight + 'px';
             box.innerHTML = '';
             if (!groups.length) { box.appendChild(h('p', { text: 'No problems found.' })); return; }
+            var category = null;
             groups.forEach(function (g) {
+                // The groups come sorted by broad kind: a heading goes above the first group of each.
+                if (g.CategoryTitle && g.Category !== category) {
+                    category = g.Category;
+                    var inIt = groups.filter(function (x) { return x.Category === category; });
+                    var files = {};
+                    inIt.forEach(function (x) { x.Items.forEach(function (f) { files[f.Path] = true; }); });
+                    var count = Object.keys(files).length;
+                    box.appendChild(h('h3', { class: 'mh-cat', text: g.CategoryTitle + ' (' + count + (count === 1 ? ' file)' : ' files)') }));
+                }
                 var ticked = ticks[g.Kind] || {};
                 var fixable = g.Items.some(function (f) { return f.CanFix; });
                 var rows = g.Items.map(function (f) {
@@ -150,7 +160,7 @@ define(['loading'], function (loading) {
                             f.SuggestUrl ? h('a', { href: f.SuggestUrl, target: '_blank', rel: 'noopener noreferrer', class: 'button-link', text: f.Suggest }) : h('span', { text: f.Suggest })
                         ]));
                     }
-                    if (g.Kind === 'nfo_broken' || g.Kind === 'show_nfo_broken') {
+                    if (g.Kind === 'nfo_broken' || g.Kind === 'nfo_empty' || g.Kind === 'show_nfo_broken') {
                         var shown = h('div', { style: 'display:none' });
                         if (f.NfoPath) extra.push(h('div', { class: 'mh-path', text: f.NfoPath }));
                         var fetched = null;
@@ -198,9 +208,12 @@ define(['loading'], function (loading) {
                         ]));
                         extra.push(shown);
                     }
-                    return h('tr', { class: f.Ignored ? 'mh-ignored' : '' }, [
+                    // A file that is in other groups too is marked, with what else is listed for it.
+                    var others = f.Others || [];
+                    var multi = others.length ? h('div', { class: 'mh-multi', title: 'This file is listed in more than one group', text: (others.length + 1) + ' problems on this file. Also: ' + others.join('; ') }) : null;
+                    return h('tr', { class: (f.Ignored ? 'mh-ignored' : '') + (multi ? ' mh-multirow' : '') }, [
                         h('td', {}, [tick]),
-                        h('td', {}, [itemLink(f), h('div', { style: 'font-weight:600;word-break:break-all', text: String(f.Path || '').split(/[\\/]/).pop() }), h('div', { class: 'mh-path', text: f.Path + ' (' + f.SizeGiB + ' GiB)' })]),
+                        h('td', {}, [itemLink(f), h('div', { style: 'font-weight:600;word-break:break-all', text: String(f.Path || '').split(/[\\/]/).pop() }), h('div', { class: 'mh-path', text: f.Path + ' (' + f.SizeGiB + ' GiB)' }), multi]),
                         h('td', {}, [h('div', { text: f.Detail })].concat(extra)),
                         h('td', {}, [h('div', { class: 'mh-rowbtns' }, rowButtons)])
                     ]);
@@ -417,7 +430,22 @@ define(['loading'], function (loading) {
         function drawLibraries(list) {
             var box = el('mhLibraries');
             box.textContent = '';
+            function arrow(text, title, row, up) {
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'mh-btn mh-small';
+                b.textContent = text;
+                b.title = title;
+                b.addEventListener('click', function () {
+                    var other = up ? row.previousElementSibling : row.nextElementSibling;
+                    if (!other) return;
+                    if (up) box.insertBefore(row, other); else box.insertBefore(other, row);
+                });
+                return b;
+            }
             (Array.isArray(list) ? list : []).forEach(function (l) {
+                var row = document.createElement('div');
+                row.className = 'mh-librow';
                 var label = document.createElement('label');
                 label.className = 'mh-check';
                 var input = document.createElement('input');
@@ -426,14 +454,17 @@ define(['loading'], function (loading) {
                 input.value = l.Id || l.Name;
                 input.checked = !!l.Ticked;
                 label.appendChild(input);
-                label.appendChild(document.createTextNode(' ' + l.Name));
+                label.appendChild(document.createTextNode(' ' + l.Name + (l.Holds ? ' (' + l.Holds + ')' : '')));
                 if (l.Folders) {
                     var where = document.createElement('span');
                     where.className = 'mh-help';
                     where.textContent = '  ' + l.Folders;
                     label.appendChild(where);
                 }
-                box.appendChild(label);
+                row.appendChild(arrow('▲', 'Check this library earlier', row, true));
+                row.appendChild(arrow('▼', 'Check this library later', row, false));
+                row.appendChild(label);
+                box.appendChild(row);
             });
             if (!Array.isArray(list) || !list.length) box.textContent = 'Emby lists no libraries.';
             librariesLoaded = true;
@@ -471,6 +502,7 @@ define(['loading'], function (loading) {
                         return Promise.reject('nolib');
                     }
                     c.Libraries = libs;
+                    c.LibraryOrder = Array.prototype.map.call(view.querySelectorAll('.mhLibrary'), function (x) { return x.value; });
                 }
                 var every = view.querySelector('[name=RunEvery]').value;
                 var apply = scheduleChanged && !!every;
