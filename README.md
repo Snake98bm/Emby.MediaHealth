@@ -179,3 +179,10 @@ Fewer findings that aren't problems, from the first full list on a real library 
 
 - **TV recordings (.ts) are no longer listed as "won't play at the start" or as 3D.** A recording's clock starts at hours, not zero, and the start test and the 3D test asked ffmpeg for a point far past the end of the file: 0 frames, or the same last frame five times. Both now count from the file's own start. The line "Invalid frame dimensions 0x0" that a recording gives before its first picture header no longer counts as a decode error. Files listed for these reasons are read again by themselves at the next run, once.
 - **Skip these file types** (Settings): enter `.ts` to leave TV recordings out of the check altogether, wherever they are. Several types are separated by spaces or commas.
+
+## 0.2.22
+
+Two fixes that were refused by their own after-check (forum report):
+
+- **Pixel shape on MP4**: frame sizes like 1916x1036 came out a hair off square again (28801:28800, 32767:32766) and the fixed copy was thrown away. ffmpeg's `-aspect` option rounds the shape to numbers up to 255. The fix now leaves that option out when it can't carry the shape exactly, and tries the other way before giving up.
+- **Silent end trim**: "its picture ends at 0.0s" on a copy that was fine. When no picture was found in the copy's last half minute (another track keeps the file long, or cover art is listed as the first video), that was taken for no picture at all. The last picture is now looked for, and cover art is never taken for the film's video in any test.

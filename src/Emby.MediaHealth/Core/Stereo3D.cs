@@ -38,7 +38,7 @@ namespace Emby.MediaHealth.Core
         {
             "-nostdin", "-hide_banner", "-v", "info", "-nostats", "-ss", at.ToString("0.00", CultureInfo.InvariantCulture), "-i", path,
             "-frames:v", "1", "-filter_complex",
-            "[0:v:0]scale=32:32:flags=area,format=gray,split=4[a][b][c][d];" +
+            "[0:V:0]scale=32:32:flags=area,format=gray,split=4[a][b][c][d];" +
             "[a]crop=iw:ih/2:0:0[t];[b]crop=iw:ih/2:0:ih/2[u];[t][u]ssim;" +
             "[c]crop=iw/2:ih:0:0[l];[d]crop=iw/2:ih:iw/2:0[r];[l][r]ssim",
             "-f", "null", "-"

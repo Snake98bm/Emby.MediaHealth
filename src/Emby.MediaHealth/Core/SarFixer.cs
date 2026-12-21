@@ -65,16 +65,31 @@ namespace Emby.MediaHealth.Core
             return null;
         }
 
-        public static IList<string> RemuxArgs(string input, string output, string codec, Ratio target, int width, int height)
+        /// <param name="withAspect">
+        /// Also tell the muxer the picture's shape (-aspect). ffmpeg rounds that to numbers up to 255, so for a frame
+        /// size like 1916x1036 an MP4 comes out a hair off square again (28801:28800); it is the second try, for an
+        /// ffmpeg that otherwise keeps the old value in the container.
+        /// </param>
+        public static IList<string> RemuxArgs(string input, string output, string codec, Ratio target, int width, int height, bool withAspect = true)
         {
             var dar = new Ratio(width * target.Num, height * target.Den);
-            return new List<string>
+            var args = new List<string>
             {
                 "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", input, "-map", "0", "-c", "copy",
-                "-bsf:v:0", $"{codec}_metadata=sample_aspect_ratio={target.Num}/{target.Den}",
-                "-aspect:v:0", $"{dar.Num}:{dar.Den}",
-                "-f", FfmpegArgs.MuxerFor(input), output
+                "-bsf:V:0", $"{codec}_metadata=sample_aspect_ratio={target.Num}/{target.Den}"
             };
+            if (withAspect) { args.Add("-aspect:V:0"); args.Add($"{dar.Num}:{dar.Den}"); }
+            args.AddRange(new[] { "-f", FfmpegArgs.MuxerFor(input), output });
+            return args;
+        }
+
+        /// <summary>Whether ffmpeg's -aspect can carry this shape exactly (both numbers up to 255 once reduced).</summary>
+        public static bool AspectIsExact(Ratio target, int width, int height)
+        {
+            var dar = new Ratio(width * target.Num, height * target.Den);
+            long a = Math.Abs((long)dar.Num), b = Math.Abs((long)dar.Den);
+            while (b != 0) { var r = a % b; a = b; b = r; }
+            return a > 0 && dar.Num / a <= 255 && dar.Den / a <= 255;
         }
 
         /// <summary>
@@ -85,9 +100,20 @@ namespace Emby.MediaHealth.Core
         public async Task<(string Temp, string Problem)> MakeFixedCopy(string path, Probe before, Ratio target, TimeSpan timeout, CancellationToken ct)
         {
             var video = before.MainVideo;
+            // The exact way first; the other way when the copy doesn't come out with the shape asked for.
+            var exact = AspectIsExact(target, video.width, video.height);
+            var first = await MakeCopy(path, before, target, exact, timeout, ct).ConfigureAwait(false);
+            if (first.Temp != null || !first.ShapeWrong) return (first.Temp, first.Problem);
+            var second = await MakeCopy(path, before, target, !exact, timeout, ct).ConfigureAwait(false);
+            return second.Temp != null ? (second.Temp, (string)null) : (null, first.Problem);
+        }
+
+        private async Task<(string Temp, string Problem, bool ShapeWrong)> MakeCopy(string path, Probe before, Ratio target, bool withAspect, TimeSpan timeout, CancellationToken ct)
+        {
+            var video = before.MainVideo;
             var temp = path + Leftovers.TempSuffix;
             BackupManager.TryDelete(temp);
-            var args = RemuxArgs(path, temp, video.codec_name, target, video.width, video.height);
+            var args = RemuxArgs(path, temp, video.codec_name, target, video.width, video.height, withAspect);
             var cap = FfmpegArgs.ReadCap(new FileInfo(path).Length, before.Duration, MaxReadMBps?.Invoke() ?? 0);
             var r = await Checker.WithTimeout(t => _ffmpeg.RunFfmpeg(FfmpegArgs.WithReadCap(args, cap), t), timeout, ct).ConfigureAwait(false);
             if (r != null && !r.Success && cap.Count > 0 && FfmpegArgs.ReadCapRefused(r.StdErr))
@@ -98,16 +124,16 @@ namespace Emby.MediaHealth.Core
             if (r == null || !r.Success || !File.Exists(temp))
             {
                 BackupManager.TryDelete(temp);
-                return (null, r == null ? "ffmpeg took too long" : "ffmpeg failed: " + Cut(r.StdErr));
+                return (null, r == null ? "ffmpeg took too long" : "ffmpeg failed: " + Cut(r.StdErr), false);
             }
 
             var problem = await Verify(path, temp, before, target, timeout, ct).ConfigureAwait(false);
             if (problem != null)
             {
                 BackupManager.TryDelete(temp);
-                return (null, "the fixed copy failed its check, the original was left alone: " + problem);
+                return (null, "the fixed copy failed its check, the original was left alone: " + problem, problem.Contains("pixel shape is"));
             }
-            return (temp, null);
+            return (temp, null, false);
         }
 
         private async Task<string> Verify(string original, string temp, Probe before, Ratio target, TimeSpan timeout, CancellationToken ct)

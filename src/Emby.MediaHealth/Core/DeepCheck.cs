@@ -40,7 +40,7 @@ namespace Emby.MediaHealth.Core
             if (level < 2) { args.Add("-skip_frame"); args.Add("nokey"); }
             if (from >= 1) { args.Add("-ss"); args.Add(from.ToString("0.00", CultureInfo.InvariantCulture)); }
             if (readCap != null) args.AddRange(readCap);
-            args.AddRange(new[] { "-i", path, "-map", "0:v:0" });
+            args.AddRange(new[] { "-i", path, "-map", "0:V:0" });
             if (level >= 2) { args.Add("-map"); args.Add("0:a?"); }
             args.AddRange(new[] { "-sn", "-dn", "-f", "null", "-progress", "pipe:1", "-" });
             return args;

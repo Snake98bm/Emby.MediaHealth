@@ -248,6 +248,38 @@ public sealed class FfmpegTests : IDisposable
     }
 
     [Fact]
+    public async Task A_frame_size_ffmpegs_aspect_option_cant_carry_is_still_set_to_square()
+    {
+        NeedFfmpeg();
+        // Forum report, Dec 2026: six MP4s "fixed" to 28801:28800 or 32767:32766 and refused by the check. ffmpeg
+        // rounds -aspect to numbers up to 255, and 1916x1036 (479:259) doesn't fit.
+        var path = Path.Combine(_dir, "odd.mp4");
+        var made = await _runner.RunFfmpeg(new List<string> { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1916x1036:rate=24:duration=20",
+            "-f", "lavfi", "-i", "sine=duration=20", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-bsf:v", "h264_metadata=sample_aspect_ratio=1041/1040", path }, CancellationToken.None);
+        Assert.True(made.Success, made.StdErr);
+        Assert.False(SarFixer.AspectIsExact(new Ratio(1, 1), 1916, 1036));
+        Assert.True(SarFixer.AspectIsExact(new Ratio(1, 1), 1920, 1040));
+        var probe = await _checker.ProbeFile(path, TimeSpan.FromMinutes(1), CancellationToken.None);
+        var (temp, problem) = await new SarFixer(_runner, _checker).MakeFixedCopy(path, probe, new Ratio(1, 1), TimeSpan.FromMinutes(2), CancellationToken.None);
+        Assert.Null(problem);
+        var after = await _checker.ProbeFile(temp, TimeSpan.FromMinutes(1), CancellationToken.None);
+        Assert.Equal("1:1", after.MainVideo.sample_aspect_ratio);
+    }
+
+    [Fact]
+    public async Task The_last_picture_is_found_when_something_else_keeps_the_file_long()
+    {
+        NeedFfmpeg();
+        // Forum report, Dec 2026: two trims refused with "its picture ends at 0.0s". No picture in the copy's last
+        // half minute was taken for no picture at all.
+        var path = await MakeWithTail("long", 120, 200, true, ".mp4");
+        var probe = await _checker.ProbeFile(path, TimeSpan.FromMinutes(1), CancellationToken.None);
+        var end = await _checker.VideoEnd(path, probe, TimeSpan.FromMinutes(1), CancellationToken.None);
+        Assert.NotNull(end);
+        Assert.InRange(end.Value, 118, 122);
+    }
+
+    [Fact]
     public async Task A_recording_whose_clock_starts_at_hours_is_not_listed()
     {
         NeedFfmpeg();
