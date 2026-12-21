@@ -637,6 +637,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                 })
                 .Where(i => !i.IsShortcut && !string.IsNullOrEmpty(i.Path) && !i.Path.StartsWith("http", StringComparison.OrdinalIgnoreCase))
                 .Where(i => Libraries.Covers(roots, i.Path))
+                .Where(i => !Libraries.SkippedType(cfg.SkipExtensions, i.Path))
                 .Where(i => string.IsNullOrWhiteSpace(cfg.OnlyPathContains) || i.Path.IndexOf(cfg.OnlyPathContains.Trim(), StringComparison.OrdinalIgnoreCase) >= 0)
                 .Where(i => !string.IsNullOrEmpty(Path.GetExtension(i.Path)))
                 .GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase)

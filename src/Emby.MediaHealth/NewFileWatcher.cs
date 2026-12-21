@@ -49,6 +49,7 @@ namespace Emby.MediaHealth
             if (cfg == null || !cfg.CheckNewFiles) return false;
             if (string.IsNullOrEmpty(path) || path.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return false;
             if (string.IsNullOrEmpty(System.IO.Path.GetExtension(path))) return false;
+            if (Core.Libraries.SkippedType(cfg.SkipExtensions, path)) return false;
             if (isMovie) return cfg.CheckMovies;
             if (isEpisode) return cfg.CheckEpisodes;
             return false;

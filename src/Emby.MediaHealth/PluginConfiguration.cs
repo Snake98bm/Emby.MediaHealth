@@ -16,6 +16,9 @@ namespace Emby.MediaHealth
         /// </summary>
         public string[] Libraries { get; set; } = new string[0];
 
+        /// <summary>File types left out of the check, such as ".ts" for TV recordings: separated by spaces or commas, the dot is optional.</summary>
+        public string SkipExtensions { get; set; } = "";
+
         /// <summary>
         /// Check a new movie or episode a few minutes after Emby has added it, without waiting for the next scheduled
         /// run. Such a run reads only files that were never checked; re-checks stay with the scheduled run.

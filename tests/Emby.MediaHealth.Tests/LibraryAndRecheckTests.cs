@@ -96,6 +96,22 @@ public class LibraryAndRecheckTests
     }
 
     [Fact]
+    public void File_types_on_the_skip_list_are_left_out()
+    {
+        Assert.False(Libraries.SkippedType("", "/r/a.ts"));
+        Assert.False(Libraries.SkippedType(null, "/r/a.ts"));
+        Assert.True(Libraries.SkippedType(".ts", @"\\nas\TV-Recordings\CSI Miami S03E13.TS"));
+        Assert.True(Libraries.SkippedType("ts, .m2ts", "/r/a.m2ts"));
+        Assert.True(Libraries.SkippedType("*.ts;wtv", "/r/a.wtv"));
+        Assert.False(Libraries.SkippedType(".ts", "/r/a.mkv"));
+        Assert.False(Libraries.SkippedType(".ts", "/r/a.mts"));
+        Assert.False(Libraries.SkippedType(".ts", "/r/ts"));
+        var cfg = new PluginConfiguration { CheckNewFiles = true, SkipExtensions = ".ts" };
+        Assert.False(NewFileWatcher.Counts(cfg, false, true, "/r/a.ts"));
+        Assert.True(NewFileWatcher.Counts(cfg, false, true, "/r/a.mkv"));
+    }
+
+    [Fact]
     public void Check_again_is_never_part_of_a_fix()
     {
         Assert.Equal(FixWhat.None, FixWhat.All & FixWhat.Recheck);
