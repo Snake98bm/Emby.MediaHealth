@@ -180,7 +180,7 @@ Fewer findings that aren't problems, from the first full list on a real library 
 - **TV recordings (.ts) are no longer listed as "won't play at the start" or as 3D.** A recording's clock starts at hours, not zero, and the start test and the 3D test asked ffmpeg for a point far past the end of the file: 0 frames, or the same last frame five times. Both now count from the file's own start. The line "Invalid frame dimensions 0x0" that a recording gives before its first picture header no longer counts as a decode error. Files listed for these reasons are read again by themselves at the next run, once.
 - **Skip these file types** (Settings): enter `.ts` to leave TV recordings out of the check altogether, wherever they are. Several types are separated by spaces or commas.
 
-## 0.2.22
+## 0.5.0
 
 Two fixes that were refused by their own after-check (forum report):
 
