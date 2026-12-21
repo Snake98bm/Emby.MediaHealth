@@ -245,7 +245,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                     {
                         // A job that reads the whole file: it waits for a slot of "Heavy NAS jobs at once" (ahead of
                         // the scan and the deep check), and for the file itself when the scan is reading it.
-                        if (plugin.Slots.Running > 0) SetNow($"Waiting for a free slot ({n + 1} of {fixes.Count}): {path}");
+                        if (plugin.Slots.Running > 0) SetNow($"Waiting for a free slot: {path}");
                         slot = await plugin.Slots.Enter(JobSlots.Click, cancellationToken).ConfigureAwait(false);
                         claimed = await plugin.Claims.Take(path, TimeSpan.FromMinutes(10), cancellationToken).ConfigureAwait(false);
                         if (!claimed) why = "another job is working on this file right now; try again when it is done";
@@ -261,7 +261,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                     {
                         try { eta = Eta.ForCopy(new System.IO.FileInfo(path).Length, cap(), DateTime.Now); } catch (Exception) { }
                     }
-                    SetNow((recheck ? $"Checking again, {n + 1} of {fixes.Count}: {path}" : $"Fixing {n + 1} of {fixes.Count} ({What(fix.Value)}): {path}")
+                    SetNow((recheck ? $"Checking again: {path}" : $"Fixing {n + 1} of {fixes.Count} ({What(fix.Value)}): {path}")
                         + (eta != null ? $". It {eta}." : ""));
                     if (why != null)
                     {

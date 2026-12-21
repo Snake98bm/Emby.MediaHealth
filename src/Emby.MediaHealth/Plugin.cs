@@ -250,12 +250,20 @@ namespace Emby.MediaHealth
         private Dictionary<string, FixWhat> _fixQueue = new Dictionary<string, FixWhat>(StringComparer.OrdinalIgnoreCase);
         private readonly object _fixLock = new object();
 
-        internal void QueueFixes(IEnumerable<KeyValuePair<string, FixWhat>> fixes)
+        // Re-checks asked for all at once ("Check all listed files again"): they go behind single clicks.
+        private readonly HashSet<string> _bulk = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        internal void QueueFixes(IEnumerable<KeyValuePair<string, FixWhat>> fixes, bool bulk = false)
         {
             lock (_fixLock)
             {
                 foreach (var f in fixes)
-                    _fixQueue[f.Key] = (_fixQueue.TryGetValue(f.Key, out var had) ? had : FixWhat.None) | f.Value;
+                {
+                    var isNew = !_fixQueue.TryGetValue(f.Key, out var had);
+                    _fixQueue[f.Key] = (isNew ? FixWhat.None : had) | f.Value;
+                    // A single click on a file that waits with the others moves it up.
+                    if (bulk && isNew) _bulk.Add(f.Key); else if (!bulk) _bulk.Remove(f.Key);
+                }
                 SaveQueue();
             }
             try { ScheduledTasks.FixWork.StartQuick(this); } catch (Exception) { }
@@ -270,6 +278,7 @@ namespace Emby.MediaHealth
             lock (_fixLock)
             {
                 _fixQueue.Clear();
+                _bulk.Clear();
                 _inHand.Clear();
                 _restoreQueue = new List<string>();
                 SaveQueue();
@@ -348,7 +357,8 @@ namespace Emby.MediaHealth
         internal List<string> WaitingFixes(bool rechecks)
         {
             lock (_fixLock)
-                return _fixQueue.Where(f => (f.Value == FixWhat.Recheck) == rechecks).Select(f => ScheduledTasks.FixMediaTask.QueueLine(f.Key, f.Value)).ToList();
+                return _fixQueue.Where(f => (f.Value == FixWhat.Recheck) == rechecks).OrderBy(f => _bulk.Contains(f.Key) ? 1 : 0)
+                    .Select(f => ScheduledTasks.FixMediaTask.QueueLine(f.Key, f.Value)).ToList();
         }
 
         /// <summary>Takes one queue's waiting clicks: the re-checks, or everything else.</summary>
@@ -357,11 +367,16 @@ namespace Emby.MediaHealth
             var taken = new Dictionary<string, FixWhat>(StringComparer.OrdinalIgnoreCase);
             lock (_fixLock)
             {
-                foreach (var f in _fixQueue.Where(f => (f.Value == FixWhat.Recheck) == rechecks).ToList())
+                var mine = _fixQueue.Where(f => (f.Value == FixWhat.Recheck) == rechecks).ToList();
+                // Re-checks are taken one at a time, a single click before the files queued all at once, so a click
+                // never waits behind hundreds of files.
+                if (rechecks) mine = mine.OrderBy(f => _bulk.Contains(f.Key) ? 1 : 0).Take(1).ToList();
+                foreach (var f in mine)
                 {
                     taken[f.Key] = f.Value;
                     _inHand[f.Key] = f.Value;
                     _fixQueue.Remove(f.Key);
+                    _bulk.Remove(f.Key);
                 }
             }
             return taken;

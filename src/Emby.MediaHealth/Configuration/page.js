@@ -592,6 +592,10 @@ define(['loading'], function (loading) {
         });
         el('mhRefresh').addEventListener('click', refresh);
         el('mhShowIgnored').addEventListener('change', refresh);
+        el('mhRecheckAll').addEventListener('click', function () {
+            if (!window.confirm('Read every file on the Problems list again? On a long list this takes hours. Stop ends it.')) return;
+            post('MediaHealth/Fix', { Paths: '', Kind: '', Action: 'recheckall' }).then(draw);
+        });
         el('mhUpdateCheck').addEventListener('click', function () { post('MediaHealth/Update', { Install: false }).then(drawUpdate); });
         el('mhUpdateInstall').addEventListener('click', function () { post('MediaHealth/Update', { Install: true }).then(drawUpdate); });
 

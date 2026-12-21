@@ -131,4 +131,19 @@ public class JobSlotsTests
         Assert.False(claims.IsClaimed(episode));
         Assert.True(claims.IsClaimed(other));
     }
+
+    [Fact]
+    public void A_listed_file_counts_as_gone_only_while_its_share_can_be_seen()
+    {
+        var file = @"\\nas\Shows\Silo\Season 01\Silo S01E01.mkv";
+        // There: not gone.
+        Assert.False(Sweep.IsGone(file, _ => true, _ => true));
+        // Deleted, its season folder still there.
+        Assert.True(Sweep.IsGone(file, _ => false, f => f == @"\\nas\Shows\Silo\Season 01"));
+        // Deleted with its season and show folder; the library folder is there.
+        Assert.True(Sweep.IsGone(file, _ => false, f => f == @"\\nas\Shows"));
+        // The share is offline: nothing above it can be seen, so it is not called gone.
+        Assert.False(Sweep.IsGone(file, _ => false, _ => false));
+        Assert.False(Sweep.IsGone(file, _ => throw new System.IO.IOException("offline"), _ => true));
+    }
 }

@@ -195,6 +195,7 @@ Two fixes that were refused by their own after-check (forum report):
 - **A status line per queue** at the top of the page, each with its own "Next" list.
 - **Every queue saves its place every 30 seconds** (it was 2 minutes), and fixes and re-checks that were waiting or in hand when Emby stopped start again two minutes after it is back (a delete never does: it takes a fresh click). A re-check no longer holds up an update's restart.
 - **"Run the queues side by side"** (Settings, on). Off: everything goes one after the other, with the deep check inside the scan, as before.
+- **"Check all listed files again"** on the Problems tab reads every listed file again, one by one, behind anything you click yourself. A file that is gone (and that Emby no longer lists) comes off the list at once, as long as its share can be seen; a file that was replaced gets its new result.
 - Stop also drops what waits in the fix and re-check queues.
 
 ## 0.5.2

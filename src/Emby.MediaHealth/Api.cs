@@ -494,10 +494,33 @@ namespace Emby.MediaHealth
             return Build(false, $"Stopping at {DateTime.Now:HH:mm}: the file being read is left as it is, and what was checked so far is kept.");
         }
 
+        private bool NotInEmby(string path)
+        {
+            try { return _library.FindByPath(path, false) == null; }
+            catch (Exception) { return false; }
+        }
+
         public object Post(StartFix request)
         {
             var paths = Lines(request.Paths);
             var state = Plugin.State.Load();
+            if (string.Equals(request.Action, "recheckall", StringComparison.OrdinalIgnoreCase))
+            {
+                // Every file with a finding that isn't marked as fine. A file that is gone, and that Emby no longer
+                // lists either, comes off the list now; the rest go to the re-check queue, behind single clicks.
+                var listed = state.Results.Where(kv => kv.Value.Issues.Any(i => !state.IsIgnored(kv.Key, i.Kind))).Select(kv => kv.Key).ToList();
+                if (listed.Count == 0) return Build(false, "Nothing to check: no problems are listed.");
+                var gone = listed.Where(p => Sweep.IsGone(p, System.IO.File.Exists, System.IO.Directory.Exists) && NotInEmby(p)).ToList();
+                if (gone.Count > 0) Plugin.WithState(s => { foreach (var p in gone) s.Results.Remove(p); });
+                var rest = listed.Except(gone, StringComparer.OrdinalIgnoreCase).ToList();
+                if (rest.Count > 0)
+                {
+                    Plugin.QueueFixes(rest.Select(p => new KeyValuePair<string, FixWhat>(p, FixWhat.Recheck)), bulk: true);
+                    _tasks.QueueScheduledTask<FixMediaTask>();
+                }
+                return Build(false, (rest.Count > 0 ? $"Checking all {rest.Count} listed file{(rest.Count == 1 ? "" : "s")} again, started at {DateTime.Now:HH:mm}. They go one by one, behind anything you click yourself; Stop ends it." : "Nothing left to check.")
+                    + (gone.Count > 0 ? $" {gone.Count} file{(gone.Count == 1 ? " that is" : "s that are")} gone came off the list." : ""));
+            }
             // Only files on the list: the paths come from the browser.
             if (string.Equals(request.Action, "recheck", StringComparison.OrdinalIgnoreCase))
             {
