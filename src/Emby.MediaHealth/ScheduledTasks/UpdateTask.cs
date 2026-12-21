@@ -154,7 +154,10 @@ namespace Emby.MediaHealth.ScheduledTasks
                 .Select(w => w.ScheduledTask?.Key));
             otherUpdateCheck = updateChecks;
             var fixRunning = _tasks.ScheduledTasks.Any(w => w.ScheduledTask is FixMediaTask && w.State != TaskState.Idle);
-            var own = RestartRules.OwnWork(TaskGate.IsBusy, CheckRunning(), fixRunning, FixMediaTask.Now, Plugin.Instance?.HasQueuedWork ?? false);
+            // A re-check only reads, and what waits in its queue is saved and taken up again after the restart: like the
+            // check, it doesn't hold a restart up. A fix, a delete or a restore does.
+            fixRunning = fixRunning && FixMediaTask.Now != null;
+            var own = RestartRules.OwnWork(TaskGate.IsBusy, CheckRunning(), fixRunning, FixMediaTask.Now, Plugin.Instance?.HasQueued(false) ?? false);
             if (own != null) return own;
             var playing = _sessions.Sessions.Count(s => s.NowPlayingItem != null);
             if (playing > 0) return playing == 1 ? "someone is watching" : playing + " people are watching";

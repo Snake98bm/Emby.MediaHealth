@@ -293,6 +293,19 @@ namespace Emby.MediaHealth
         public string Changes { get; set; }
     }
 
+    /// <summary>One of the job queues, for its line at the top of the page.</summary>
+    public class QueueDto
+    {
+        public string Name { get; set; }
+
+        /// <summary>What it is working on; null when it only has jobs waiting.</summary>
+        public string Now { get; set; }
+
+        /// <summary>What waits in it, the first 15.</summary>
+        public List<string> Next { get; set; }
+        public int NextCount { get; set; }
+    }
+
     public class ResultsDto
     {
         public string Status { get; set; }
@@ -307,6 +320,9 @@ namespace Emby.MediaHealth
 
         /// <summary>How many wait in all.</summary>
         public int FixNextCount { get; set; }
+
+        /// <summary>One entry per queue that is working or has something waiting: scan, deep check, re-checks, fixes.</summary>
+        public List<QueueDto> Queues { get; set; }
         public int Checked { get; set; }
         public int WithProblems { get; set; }
         public List<GroupDto> Groups { get; set; }
@@ -471,6 +487,9 @@ namespace Emby.MediaHealth
             var running = _tasks.ScheduledTasks
                 .Where(w => (w.ScheduledTask is CheckMediaTask || w.ScheduledTask is FixMediaTask) && w.State != TaskState.Idle).ToList();
             if (running.Count == 0) return Build(false, "Nothing is running.");
+            // What waits in the fix and re-check queues is dropped with it: tick those again.
+            Plugin.StopAsked = true;
+            Plugin.DropQueued();
             foreach (var worker in running) _tasks.Cancel(worker);
             return Build(false, $"Stopping at {DateTime.Now:HH:mm}: the file being read is left as it is, and what was checked so far is kept.");
         }
@@ -600,7 +619,7 @@ namespace Emby.MediaHealth
             if (!string.IsNullOrEmpty(request.Path)) paths.Add(request.Path);
             foreach (var path in paths) Plugin.QueueIgnore(HealthState.IgnoreKey(path, request.Kind ?? ""), request.Undo);
             // A running check or fix holds the list in memory and saves it itself: the click goes in with its next save.
-            if (!TaskGate.IsBusy) Plugin.SaveState(Plugin.State.Load());
+            Plugin.WithState(_ => { });
             return Build(request.IncludeIgnored, request.Undo ? "Back on the list." : paths.Count > 1 ? $"Marked {paths.Count} files as fine." : "Marked as fine.");
         }
 
@@ -659,7 +678,19 @@ namespace Emby.MediaHealth
             var state = Plugin.State.Load();
             // Clicks that wait for the running task's next save are shown already.
             Plugin.ApplyIgnores(state, false);
-            var waiting = (FixMediaTask.Next ?? new List<string>()).Concat(Plugin.WaitingFixes()).ToList();
+            var fixWaiting = (FixMediaTask.Next ?? new List<string>()).Concat(Plugin.WaitingFixes(false)).ToList();
+            var recheckWaiting = (FixMediaTask.RecheckNext ?? new List<string>()).Concat(Plugin.WaitingFixes(true)).ToList();
+            var waiting = fixWaiting.Concat(recheckWaiting).ToList();
+            var queues = new List<QueueDto>();
+            void Queue(string name, string now, List<string> next, int count)
+            {
+                if (now == null && count == 0) return;
+                queues.Add(new QueueDto { Name = name, Now = now, Next = (next ?? new List<string>()).Take(15).ToList(), NextCount = count });
+            }
+            Queue("Scan", CheckMediaTask.ScanNow, null, 0);
+            Queue("Deep check", CheckMediaTask.DeepNow, null, 0);
+            Queue("Re-check", FixMediaTask.RecheckNow, recheckWaiting, recheckWaiting.Count);
+            Queue("Fix", FixMediaTask.Now, fixWaiting, fixWaiting.Count);
             var running = IsRunning<CheckMediaTask>();
             var worker = _tasks.ScheduledTasks.FirstOrDefault(w => w.ScheduledTask is CheckMediaTask);
             var status = running
@@ -714,7 +745,8 @@ namespace Emby.MediaHealth
                 Status = status,
                 Running = running || IsRunning<FixMediaTask>() || FixMediaTask.Now != null,
                 FixStatus = FixMediaTask.LastResult,
-                FixNow = FixMediaTask.Now,
+                FixNow = FixMediaTask.Now ?? FixMediaTask.RecheckNow,
+                Queues = queues,
                 FixNext = waiting.Take(15).ToList(),
                 FixNextCount = waiting.Count,
                 // A record without a check time is a wrong match listed before the file itself was read.

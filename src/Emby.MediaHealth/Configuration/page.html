@@ -27,6 +27,8 @@
         #mediaHealthPage table { width: 100%; border-collapse: collapse; font-size: .92em; }
         #mediaHealthPage td, #mediaHealthPage th { text-align: left; padding: .45em .6em; border-top: 1px solid var(--mh-line); vertical-align: top; }
         #mediaHealthPage .mh-fixnow { margin:.5em 0; padding:.5em .8em; border-left:3px solid #52b54b; background:rgba(82,181,75,.12); word-break:break-all; }
+        #mediaHealthPage .mh-queue { margin: .4em 0; padding: .5em .9em; border-left: 3px solid #52b54b; background: rgba(82,181,75,.12); word-break: break-all; }
+        #mediaHealthPage .mh-queue .mh-qnext { margin-top: .3em; font-size: .92em; max-height: 9em; overflow-y: auto; opacity: .9; }
         #mediaHealthPage .mh-sect { margin: .2em 0 .6em; }
         #mediaHealthPage .mh-cat { margin: 1.4em 0 .4em; padding-bottom: .25em; border-bottom: 1px solid rgba(128,128,128,.4); }
         #mediaHealthPage .mh-cat:first-child { margin-top: .2em; }
@@ -63,6 +65,7 @@
       <div class="mh-status" id="mhStatus">Loading…</div>
       <div id="mhFixNow" class="mh-fixnow" style="display:none"></div>
       <div id="mhFixNext" class="mh-fixnext" style="display:none"></div>
+      <div id="mhQueues"></div>
       <div class="mh-tabs" role="tablist">
         <button type="button" class="mh-tab" data-tab="problems" aria-selected="true">Problems</button>
         <button type="button" class="mh-tab" data-tab="settings" aria-selected="false">Settings</button>
@@ -158,6 +161,11 @@
             <div class="mh-help">Every run reads only new files, changed files, and files due for their re-check (the "Check unchanged files again after" setting), so a daily or weekly run is short once the first full pass is done. <span id="mhScheduleText"></span></div></div>
           <div class="mh-field" id="mhRunAtField"><label>Start at</label><select name="RunAtHour"><option value="0">00:00</option><option value="1">01:00</option><option value="2">02:00</option><option value="3">03:00</option><option value="4">04:00</option><option value="5">05:00</option><option value="6">06:00</option><option value="7">07:00</option><option value="8">08:00</option><option value="9">09:00</option><option value="10">10:00</option><option value="11">11:00</option><option value="12">12:00</option><option value="13">13:00</option><option value="14">14:00</option><option value="15">15:00</option><option value="16">16:00</option><option value="17">17:00</option><option value="18">18:00</option><option value="19">19:00</option><option value="20">20:00</option><option value="21">21:00</option><option value="22">22:00</option><option value="23">23:00</option></select><div class="mh-help">A run still waits while anyone is watching, when that is ticked below.</div></div>
           <div class="mh-field"><label>Stop a run after (minutes)</label><input type="number" min="0" name="MaxMinutesPerRun"><div class="mh-help">0 means no limit: a run goes until every file is checked. With a limit, the next run carries on where it stopped.</div></div>
+          <label class="mh-check"><input type="checkbox" name="RunSideBySide"> Run the queues side by side</label>
+          <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">The scan, the deep check, re-checks ("Check if playable") and fixes each have a queue of their own and work beside each other, so a click doesn't wait for the scan and a long deep check doesn't hold up normal checking. Deletes, renames, re-match and .nfo fixes are in no queue: they are done at once. Unticked, everything goes one after the other.</div>
+          <div class="mh-field" id="mhHeavyField"><label>Heavy NAS jobs at once</label>
+            <select name="HeavyJobsAtOnce"><option value="1">1 (one after the other)</option><option value="2">2</option><option value="3">3</option><option value="4">4 (all four queues)</option></select>
+            <div class="mh-help">How many of the four queues may read the NAS at the same moment. The others wait for a free slot, and a job you clicked goes ahead of the scan and the deep check. The read speed limit below is shared by the jobs that run, so more jobs don't mean more load on the NAS, only more things moving at once. Two rewrites of a video (pixel shape, trim) never run together.</div></div>
           <label class="mh-check"><input type="checkbox" name="PauseWhilePlaying"> Wait while anyone is watching something</label>
           <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">No new file is started, and a file that is half read stops where it is, until nothing is playing.</div>
           <div class="mh-field"><label>Read speed limit (MB/s)</label><input type="number" min="0" name="MaxReadMBps"><div class="mh-help">How fast the checks read a file. 0 means no limit.</div></div>

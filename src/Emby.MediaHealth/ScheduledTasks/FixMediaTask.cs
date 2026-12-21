@@ -34,11 +34,13 @@ namespace Emby.MediaHealth.ScheduledTasks
             _ffmpeg = ffmpeg;
             _json = json;
             _emby = logs.GetLogger("MediaHealth");
+            // Quick fixes (delete, rename, re-match) are done without this task: they need the same services.
+            FixWork.Create = () => new FixWork(_ffmpeg, _json, _emby, _library, _providers, _files);
         }
 
         public string Name => "Fix or restore chosen media";
         public string Key => "MediaHealthFix";
-        public string Description => "Fixes the files chosen on the MediaHealth page (pixel shape, silent sound after the picture ends, unreadable .nfo, a folder named with the wrong year or title, a wrong match), or restores their backups. While a check is running, the check does them itself between two files.";
+        public string Description => "Fixes the files chosen on the MediaHealth page (pixel shape, silent sound after the picture ends, unreadable .nfo, a folder named with the wrong year or title, a wrong match), or restores their backups. Fixes and re-checks each have a queue of their own and run beside a check.";
         public string Category => "MediaHealth";
 
         public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => Array.Empty<TaskTriggerInfo>();
@@ -54,27 +56,37 @@ namespace Emby.MediaHealth.ScheduledTasks
         /// <summary>"checking it again: path", for the list of what is waiting.</summary>
         internal static string QueueLine(string path, FixWhat what) => FixWork.What(what) + ": " + path;
 
+        /// <summary>The re-check queue's line and list, apart from the fix queue's.</summary>
+        internal static volatile string RecheckNow;
+        internal static volatile List<string> RecheckNext;
+
         public async Task Execute(CancellationToken cancellationToken, IProgress<double> progress)
         {
             var plugin = Plugin.Instance;
             if (!plugin.HasQueuedWork) return;
-            if (!TaskGate.TryEnter())
-            {
-                // The running check holds the list of results: it takes what is queued itself, after the file it is on.
-                LastResult = $"{DateTime.Now:d MMM HH:mm}: queued. A check is running; it does this as soon as it has finished the file it is reading (usually a few minutes).";
-                return;
-            }
+            Plugin.StopAsked = false;
+            // The list of results is shared with a running check: both work on the one copy in memory.
+            var state = plugin.AcquireState();
             try
             {
-                var state = plugin.State.Load();
-                // Again while something is queued: a fix that found its file replaced asks for a re-check of it.
-                while (await new FixWork(_ffmpeg, _json, _emby, _library, _providers, _files).RunQueued(plugin, state, cancellationToken, progress).ConfigureAwait(false)
-                       && !cancellationToken.IsCancellationRequested) { }
+                // Two queues beside each other: fixes and restores in one, re-checks in the other. Each takes a slot
+                // of "Heavy NAS jobs at once" for the file it works on.
+                do
+                {
+                    await Task.WhenAll(Lane(plugin, state, false, cancellationToken, progress), Lane(plugin, state, true, cancellationToken, progress)).ConfigureAwait(false);
+                } while (plugin.HasQueuedWork && !cancellationToken.IsCancellationRequested);
             }
             finally
             {
-                TaskGate.Exit();
+                plugin.ReleaseState();
             }
+        }
+
+        private async Task Lane(Plugin plugin, HealthState state, bool rechecks, CancellationToken ct, IProgress<double> progress)
+        {
+            await Task.Yield();
+            while (!ct.IsCancellationRequested
+                   && await new FixWork(_ffmpeg, _json, _emby, _library, _providers, _files).RunQueued(plugin, state, ct, rechecks ? null : progress, rechecks).ConfigureAwait(false)) { }
         }
     }
 
@@ -101,15 +113,14 @@ namespace Emby.MediaHealth.ScheduledTasks
             _files = files;
         }
 
-        /// <summary>Folders a rename fix moved in this call: old folder → what was renamed.</summary>
-        public List<YearFixer.Renamed> Renames { get; } = new List<YearFixer.Renamed>();
-
+        /// <summary>Does one queue's waiting clicks: the re-checks, or everything else (fixes, deletes, restores).</summary>
         /// <returns>false when nothing was queued.</returns>
-        public async Task<bool> RunQueued(Plugin plugin, HealthState state, CancellationToken cancellationToken, IProgress<double> progress)
+        public async Task<bool> RunQueued(Plugin plugin, HealthState state, CancellationToken cancellationToken, IProgress<double> progress, bool rechecks)
         {
-            var fixes = plugin.TakeFixes();
-            var restores = plugin.TakeRestores();
+            var fixes = plugin.TakeFixes(rechecks);
+            var restores = rechecks ? new List<string>() : plugin.TakeRestores();
             if (fixes.Count + restores.Count == 0) return false;
+            _rechecks = rechecks;
             try
             {
                 using (var log = new RunLog(plugin.LogDirectory, Plugin.RunLogPrefix + "-fix", _emby))
@@ -117,10 +128,26 @@ namespace Emby.MediaHealth.ScheduledTasks
             }
             finally
             {
-                FixMediaTask.Now = null;
-                FixMediaTask.Next = null;
+                SetNow(null);
+                SetNext(null);
+                // Stopped from the page: what wasn't started is dropped (tick it again). When Emby itself is going
+                // down, the clicks stay saved and are taken up after the restart.
+                if (!cancellationToken.IsCancellationRequested || Plugin.StopAsked)
+                    foreach (var f in fixes) plugin.FixDone(f.Key);
             }
             return true;
+        }
+
+        private bool _rechecks;
+
+        private void SetNow(string text)
+        {
+            if (_rechecks) FixMediaTask.RecheckNow = text; else FixMediaTask.Now = text;
+        }
+
+        private void SetNext(List<string> lines)
+        {
+            if (_rechecks) FixMediaTask.RecheckNext = lines; else FixMediaTask.Next = lines;
         }
 
         internal static string What(FixWhat what) =>
@@ -136,143 +163,177 @@ namespace Emby.MediaHealth.ScheduledTasks
         private async Task RunTaken(Plugin plugin, HealthState state, Dictionary<string, FixWhat> fixes, List<string> restores, RunLog log,
             CancellationToken cancellationToken, IProgress<double> progress)
         {
+            int ok = 0, failed = 0;
+            lock (plugin.StateGate)
             {
-                    int ok = 0, failed = 0;
-                    foreach (var b in restores)
+                foreach (var b in restores)
+                {
+                    SetNow($"Restoring {b}");
+                    var why = FixRunner.Restore(state, b, log);
+                    if (why == null) ok++;
+                    else { failed++; log.Warn($"Not restored {b}: {why}"); }
+                }
+                if (restores.Count > 0) plugin.SaveState(state);
+            }
+
+            var checker = new Checker(FfmpegRunner.FromEmby(_ffmpeg), _json);
+            var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
+            Func<int> cap = () => plugin.Configuration.LimitFixSpeed ? plugin.ReadCapMBps() : 0;
+            var runner = new FixRunner(checker, new SarFixer(ffmpeg, checker) { MaxReadMBps = cap }, log, new TailTrimmer(ffmpeg, checker) { MaxReadMBps = cap })
+            { SilentBelowDb = plugin.Configuration.SilentBelowDb, Gate = plugin.StateGate };
+            var n = 0;
+            // Episode renames first, all together: a season's numbers shift along, so they are one piece of work.
+            var episodes = fixes.Where(f => f.Value.HasFlag(FixWhat.Episode)).Select(f => f.Key).ToList();
+            if (episodes.Count > 0 && !cancellationToken.IsCancellationRequested)
+            {
+                SetNow($"Renaming {episodes.Count} episode file{(episodes.Count == 1 ? "" : "s")} to Emby's numbers");
+                foreach (var folder in episodes.Select(PathClaims.ScopeOf).Distinct(StringComparer.OrdinalIgnoreCase))
+                    await plugin.Claims.GiveUpUnder(folder, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+                lock (plugin.StateGate)
+                {
+                    foreach (var result in FixEpisodes(episodes, state, log))
                     {
-                        FixMediaTask.Now = $"Restoring {b}";
-                        var why = FixRunner.Restore(state, b, log);
-                        if (why == null) ok++;
-                        else { failed++; log.Warn($"Not restored {b}: {why}"); }
+                        if (result.Value == null) ok++;
+                        else { failed++; log.Warn($"Not renamed {result.Key}: {result.Value}"); }
                     }
                     plugin.SaveState(state);
-
-                    var checker = new Checker(FfmpegRunner.FromEmby(_ffmpeg), _json);
-                    var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
-                    Func<int> cap = () => plugin.Configuration.LimitFixSpeed ? plugin.Configuration.MaxReadMBps : 0;
-                    var runner = new FixRunner(checker, new SarFixer(ffmpeg, checker) { MaxReadMBps = cap }, log, new TailTrimmer(ffmpeg, checker) { MaxReadMBps = cap })
-                    { SilentBelowDb = plugin.Configuration.SilentBelowDb, Gate = plugin.StateGate };
-                    var n = 0;
-                    // Episode renames first, all together: a season's numbers shift along, so they are one piece of work.
-                    var episodes = fixes.Where(f => f.Value.HasFlag(FixWhat.Episode)).Select(f => f.Key).ToList();
-                    if (episodes.Count > 0 && !cancellationToken.IsCancellationRequested)
+                }
+            }
+            // Deletes asked for from the list: a damaged file, or the second copy of an episode. (Most are done at
+            // once by RunQuick; these are the ones whose folder another job was working in at that moment.)
+            var deletes = fixes.Where(f => f.Value.HasFlag(FixWhat.Delete)).Select(f => f.Key).ToList();
+            if (deletes.Count > 0 && !cancellationToken.IsCancellationRequested)
+            {
+                SetNow($"Deleting {deletes.Count} ticked file{(deletes.Count == 1 ? "" : "s")}");
+                var mine = new List<string>();
+                try
+                {
+                    foreach (var path in deletes)
                     {
-                        FixMediaTask.Now = $"Renaming {episodes.Count} episode file{(episodes.Count == 1 ? "" : "s")} to Emby's numbers";
-                        foreach (var result in FixEpisodes(episodes, state, log))
-                        {
-                            if (result.Value == null) ok++;
-                            else { failed++; log.Warn($"Not renamed {result.Key}: {result.Value}"); }
-                        }
+                        if (await plugin.Claims.Take(path, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false)) mine.Add(path);
+                        else { failed++; log.Warn($"Not deleted {path}: another job is working on this file right now; try again when it is done"); }
+                    }
+                    lock (plugin.StateGate) DeleteFiles(plugin, state, mine, log, ref ok, ref failed);
+                }
+                finally
+                {
+                    foreach (var path in mine) plugin.Claims.Release(path);
+                }
+            }
+            foreach (var fix in fixes)
+            {
+                var path = fix.Key;
+                if (cancellationToken.IsCancellationRequested) break;
+                if ((fix.Value & ~(FixWhat.Episode | FixWhat.Delete)) == FixWhat.None)
+                {
+                    plugin.FixDone(path);
+                    progress?.Report(100.0 * ++n / fixes.Count);
+                    continue;
+                }
+                var recheck = fix.Value == FixWhat.Recheck;
+                var rewrite = recheck ? FixWhat.None : fix.Value & FixWhat.All;
+                // What comes after it in this batch, for the "Next" list on the page.
+                SetNext(fixes.SkipWhile(f => !string.Equals(f.Key, path, StringComparison.OrdinalIgnoreCase)).Skip(1)
+                    .Where(f => (f.Value & ~(FixWhat.Episode | FixWhat.Delete)) != FixWhat.None).Select(f => FixMediaTask.QueueLine(f.Key, f.Value)).ToList());
+                string why = null;
+                IDisposable slot = null;
+                var claimed = false;
+                var rewriting = false;
+                try
+                {
+                    if (recheck || rewrite != FixWhat.None)
+                    {
+                        // A job that reads the whole file: it waits for a slot of "Heavy NAS jobs at once" (ahead of
+                        // the scan and the deep check), and for the file itself when the scan is reading it.
+                        if (plugin.Slots.Running > 0) SetNow($"Waiting for a free slot ({n + 1} of {fixes.Count}): {path}");
+                        slot = await plugin.Slots.Enter(JobSlots.Click, cancellationToken).ConfigureAwait(false);
+                        claimed = await plugin.Claims.Take(path, TimeSpan.FromMinutes(10), cancellationToken).ConfigureAwait(false);
+                        if (!claimed) why = "another job is working on this file right now; try again when it is done";
+                    }
+                    else if (fix.Value.HasFlag(FixWhat.Year) || fix.Value.HasFlag(FixWhat.Title))
+                    {
+                        // A rename moves the folder: a scan reading a file in it lets go first.
+                        await plugin.Claims.GiveUpUnder(PathClaims.ScopeOf(path), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+                    }
+                    // Pixel shape and trim copy the whole file at the speed limit, so their end can be told ahead.
+                    string eta = null;
+                    if (rewrite != FixWhat.None)
+                    {
+                        try { eta = Eta.ForCopy(new System.IO.FileInfo(path).Length, cap(), DateTime.Now); } catch (Exception) { }
+                    }
+                    SetNow((recheck ? $"Checking again, {n + 1} of {fixes.Count}: {path}" : $"Fixing {n + 1} of {fixes.Count} ({What(fix.Value)}): {path}")
+                        + (eta != null ? $". It {eta}." : ""));
+                    if (why != null)
+                    {
+                        // Not started: said below.
+                    }
+                    else if (recheck)
+                    {
+                        why = await CheckAgain(path, state, checker, plugin, log, cancellationToken).ConfigureAwait(false);
                         plugin.SaveState(state);
                     }
-                    // Deletes asked for from the list: a damaged file, or the second copy of an episode.
-                    var deletes = fixes.Where(f => f.Value.HasFlag(FixWhat.Delete)).Select(f => f.Key).ToList();
-                    if (deletes.Count > 0 && !cancellationToken.IsCancellationRequested)
+                    else
                     {
-                        FixMediaTask.Now = $"Deleting {deletes.Count} ticked file{(deletes.Count == 1 ? "" : "s")}";
-                        DeleteFiles(plugin, state, deletes, log, ref ok, ref failed);
-                    }
-                    // From here on a quick click (delete, rename, re-match, .nfo) no longer waits for a long fix or
-                    // check of another file: see RunQuick.
-                    lock (plugin.StateGate)
-                    {
-                        _state = state;
-                        _log = log;
-                        _current = this;
-                    }
-                    try
-                    {
-                    foreach (var fix in fixes)
-                    {
-                        var path = fix.Key;
-                        if (cancellationToken.IsCancellationRequested) break;
-                        if ((fix.Value & ~(FixWhat.Episode | FixWhat.Delete)) == FixWhat.None)
+                        // More than one kind can be ticked for the same file: each is done in turn, the rename last
+                        // (it changes the file's path).
+                        if (fix.Value.HasFlag(FixWhat.Nfo))
+                        lock (plugin.StateGate)
                         {
-                            progress?.Report(100.0 * ++n / fixes.Count);
-                            continue;
-                        }
-                        // Pixel shape and trim copy the whole file at the speed limit, so their end can be told ahead.
-                        string eta = null;
-                        if ((fix.Value & (FixWhat.PixelShape | FixWhat.SilentTail)) != 0)
-                        {
-                            try { eta = Eta.ForCopy(new System.IO.FileInfo(path).Length, cap(), DateTime.Now); } catch (Exception) { }
-                        }
-                        _longPath = path;
-                        FixMediaTask.Now = (fix.Value == FixWhat.Recheck ? $"Checking again, {n + 1} of {fixes.Count}: {path}" : $"Fixing {n + 1} of {fixes.Count} ({What(fix.Value)}): {path}")
-                            + (eta != null ? $". It {eta}." : "");
-                        // What comes after it in this batch, for the "Next" list on the page.
-                        FixMediaTask.Next = fixes.SkipWhile(f => !string.Equals(f.Key, path, StringComparison.OrdinalIgnoreCase)).Skip(1)
-                            .Where(f => (f.Value & ~(FixWhat.Episode | FixWhat.Delete)) != FixWhat.None).Select(f => FixMediaTask.QueueLine(f.Key, f.Value)).ToList();
-                        string why;
-                        if (fix.Value == FixWhat.Recheck)
-                        {
-                            try { why = await CheckAgain(path, state, checker, plugin, log, cancellationToken).ConfigureAwait(false); }
-                            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { break; }
-                            catch (Exception ex) { why = ex.Message; }
+                            var (removed, problem) = NfoFixer.Fix(path, state, plugin.Backups, plugin.Configuration.BackupFolder, log);
+                            if (removed.Count == 0) why = problem;
+                            else if (problem != null) log.Warn($"Not removed: {problem}");
+                            foreach (var nfo in removed) WriteNewNfo(path, nfo, log);
                             plugin.SaveState(state);
-                            if (why == null) ok++;
-                            else { failed++; log.Warn($"Not checked {path}: {why}"); }
+                        }
+                        bool replaced;
+                        lock (plugin.StateGate) replaced = rewrite != FixWhat.None && Replaced(plugin, state, path, log);
+                        if (replaced)
+                        {
+                            plugin.SaveState(state);
+                            plugin.FixDone(path);
+                            failed++;
                             progress?.Report(100.0 * ++n / fixes.Count);
                             continue;
                         }
-                        try
+                        if (rewrite != FixWhat.None)
                         {
-                            // More than one kind can be ticked for the same file: each is done in turn, the rename last
-                            // (it changes the file's path).
-                            why = null;
-                            var rewrite = fix.Value & FixWhat.All;
-                            if (fix.Value.HasFlag(FixWhat.Nfo))
-                            lock (plugin.StateGate)
-                            {
-                                var (removed, problem) = NfoFixer.Fix(path, state, plugin.Backups, plugin.Configuration.BackupFolder, log);
-                                if (removed.Count == 0) why = problem;
-                                else if (problem != null) log.Warn($"Not removed: {problem}");
-                                foreach (var nfo in removed) WriteNewNfo(path, nfo, log);
-                                plugin.SaveState(state);
-                            }
-                            bool replaced;
-                            lock (plugin.StateGate) replaced = rewrite != FixWhat.None && Replaced(plugin, state, path, log);
-                            if (replaced)
-                            {
-                                plugin.SaveState(state);
-                                failed++;
-                                progress?.Report(100.0 * ++n / fixes.Count);
-                                continue;
-                            }
-                            if (rewrite != FixWhat.None)
-                                why = await runner.Fix(path, state, s => { plugin.SaveState(s); return true; }, plugin.Backups,
-                                    plugin.Configuration.BackupFolder, TimeSpan.FromMinutes(3), cancellationToken, rewrite).ConfigureAwait(false) ?? why;
-                            lock (plugin.StateGate) why = MatchOrName(plugin, state, path, fix.Value, log) ?? why;
+                            // One rewrite at a time, also beside a fix the scan makes by itself.
+                            await plugin.RewriteGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                            rewriting = true;
+                            why = await runner.Fix(path, state, s => { plugin.SaveState(s); return true; }, plugin.Backups,
+                                plugin.Configuration.BackupFolder, TimeSpan.FromMinutes(3), cancellationToken, rewrite).ConfigureAwait(false) ?? why;
                         }
-                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                        {
-                            break;
-                        }
-                        catch (Exception ex)
-                        {
-                            // One file going wrong (the share dropped out, ffprobe missing) doesn't end the others.
-                            why = ex.Message;
-                        }
-                        if (why == null) ok++;
-                        else { failed++; log.Warn($"Not fixed {path}: {why}"); }
-                        progress?.Report(100.0 * ++n / fixes.Count);
+                        lock (plugin.StateGate) why = MatchOrName(plugin, state, path, fix.Value, log) ?? why;
                     }
-                    }
-                    finally
-                    {
-                        // After this no quick click is done on the side: the next ones go the normal way.
-                        lock (plugin.StateGate) { _current = null; _longPath = null; }
-                    }
-                    plugin.SaveState(state);
-                    var left = fixes.Count - (ok + failed - restores.Count);
-                    ok += _quickOk;
-                    failed += _quickFailed;
-                    FixMediaTask.LastResult = $"{DateTime.Now:d MMM HH:mm}: {ok} done, {failed} not done"
-                                 + (cancellationToken.IsCancellationRequested && left > 0 ? $", stopped with {left} not started (tick them again to fix them)" : "")
-                                 + (failed > 0 ? $" (see log {log.FileName})" : "") + ".";
-                    log.Summary(FixMediaTask.LastResult);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    // One file going wrong (the share dropped out, ffprobe missing) doesn't end the others.
+                    why = ex.Message;
+                }
+                finally
+                {
+                    if (rewriting) plugin.RewriteGate.Release();
+                    if (claimed) plugin.Claims.Release(path);
+                    slot?.Dispose();
+                }
+                plugin.FixDone(path);
+                if (why == null) ok++;
+                else { failed++; log.Warn($"{(recheck ? "Not checked" : "Not fixed")} {path}: {why}"); }
+                progress?.Report(100.0 * ++n / fixes.Count);
             }
+            plugin.SaveState(state);
+            var left = fixes.Count - (ok + failed - restores.Count);
+            FixMediaTask.LastResult = $"{DateTime.Now:d MMM HH:mm}: {ok} done, {failed} not done"
+                         + (cancellationToken.IsCancellationRequested && left > 0 ? $", stopped with {left} not started (tick them again to fix them)" : "")
+                         + (failed > 0 ? $" (see log {log.FileName})" : "") + ".";
+            log.Summary(FixMediaTask.LastResult);
         }
+
 
         private string MatchOrName(Plugin plugin, HealthState state, string path, FixWhat what, ILogger log)
         {
@@ -324,77 +385,83 @@ namespace Emby.MediaHealth.ScheduledTasks
             }
         }
 
-        // ---- Quick clicks while a long fix or check of one file is in hand
+        // ---- Quick clicks: done at once, on a thread of their own
 
-        // The work in hand, set while it goes through its files one by one. Guarded by Plugin.StateGate.
-        private static FixWork _current;
-        private HealthState _state;
-        private RunLog _log;
-        private volatile string _longPath;
-        private int _quickOk, _quickFailed;
+        /// <summary>Makes a FixWork with Emby's services; set when Emby creates the fix task at start-up.</summary>
+        internal static Func<FixWork> Create;
 
         /// <summary>
-        /// Called on every Fix click. A delete, a rename, a re-match or an .nfo fix takes a moment, so it is not made
-        /// to wait behind a pixel-shape fix or a full check of another file that takes minutes or hours: it is done
-        /// here on a thread of its own. The list of results is shared with the work in hand, so both sides touch it
-        /// only under <see cref="Plugin.StateGate"/>.
+        /// Called on every Fix click. A delete, a rename, a re-match or an .nfo fix takes a moment, so it is in no
+        /// queue: it is done here at once, whatever else is running. The list of results is shared with the jobs
+        /// that run, so it is touched only under <see cref="Plugin.StateGate"/>. A file in a folder another job is
+        /// working in right now is left for the fix queue, which waits for that job to let go.
         /// </summary>
         internal static void StartQuick(Plugin plugin)
         {
-            if (_current == null) return;
+            var make = Create;
+            if (make == null) return;
             Task.Run(() =>
             {
-                lock (plugin.StateGate)
+                try
                 {
-                    var work = _current;
-                    if (work == null) return;   // it ended meanwhile: the click is taken the normal way
-                    try { work.RunQuick(plugin); }
-                    catch (Exception ex) { work._log?.Warn($"A quick fix asked for from the page went wrong: {ex.Message}"); }
+                    var state = plugin.AcquireState();
+                    try { lock (plugin.StateGate) make().RunQuick(plugin, state); }
+                    finally { plugin.ReleaseState(); }
                 }
+                catch (Exception) { }
             });
         }
 
-        private void RunQuick(Plugin plugin)
+        private void RunQuick(Plugin plugin, HealthState state)
         {
-            var taken = plugin.TakeQuickFixes(_longPath);
+            var busy = plugin.Claims.Folders();
+            var taken = plugin.TakeQuickFixes(busy.Concat(busy.Select(PathClaims.ScopeOf)).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
             if (taken.Count == 0) return;
-            var state = _state;
-            var log = _log;
-            log.Info($"{taken.Count} quick fix{(taken.Count == 1 ? "" : "es")} asked for from the page: done now, beside the work in hand");
-            int ok = 0, failed = 0;
-            var episodes = taken.Where(f => f.Value.HasFlag(FixWhat.Episode)).Select(f => f.Key).ToList();
-            if (episodes.Count > 0)
+            using (var log = new RunLog(plugin.LogDirectory, Plugin.RunLogPrefix + "-fix", _emby))
             {
-                foreach (var result in FixEpisodes(episodes, state, log))
-                {
-                    if (result.Value == null) ok++;
-                    else { failed++; log.Warn($"Not renamed {result.Key}: {result.Value}"); }
-                }
-                plugin.SaveState(state);
-            }
-            var deletes = taken.Where(f => f.Value.HasFlag(FixWhat.Delete)).Select(f => f.Key).ToList();
-            if (deletes.Count > 0) DeleteFiles(plugin, state, deletes, log, ref ok, ref failed);
-            foreach (var fix in taken.Where(f => (f.Value & ~(FixWhat.Episode | FixWhat.Delete)) != FixWhat.None))
-            {
-                string why = null;
+                int ok = 0, failed = 0;
                 try
                 {
-                    if (fix.Value.HasFlag(FixWhat.Nfo))
+                    var episodes = taken.Where(f => f.Value.HasFlag(FixWhat.Episode)).Select(f => f.Key).ToList();
+                    if (episodes.Count > 0)
                     {
-                        var (removed, problem) = NfoFixer.Fix(fix.Key, state, plugin.Backups, plugin.Configuration.BackupFolder, log);
-                        if (removed.Count == 0) why = problem;
-                        else if (problem != null) log.Warn($"Not removed: {problem}");
-                        foreach (var nfo in removed) WriteNewNfo(fix.Key, nfo, log);
+                        foreach (var result in FixEpisodes(episodes, state, log))
+                        {
+                            if (result.Value == null) ok++;
+                            else { failed++; log.Warn($"Not renamed {result.Key}: {result.Value}"); }
+                        }
                         plugin.SaveState(state);
                     }
-                    why = MatchOrName(plugin, state, fix.Key, fix.Value, log) ?? why;
+                    var deletes = taken.Where(f => f.Value.HasFlag(FixWhat.Delete)).Select(f => f.Key).ToList();
+                    if (deletes.Count > 0) DeleteFiles(plugin, state, deletes, log, ref ok, ref failed);
+                    foreach (var fix in taken.Where(f => (f.Value & ~(FixWhat.Episode | FixWhat.Delete)) != FixWhat.None))
+                    {
+                        string why = null;
+                        try
+                        {
+                            if (fix.Value.HasFlag(FixWhat.Nfo))
+                            {
+                                var (removed, problem) = NfoFixer.Fix(fix.Key, state, plugin.Backups, plugin.Configuration.BackupFolder, log);
+                                if (removed.Count == 0) why = problem;
+                                else if (problem != null) log.Warn($"Not removed: {problem}");
+                                foreach (var nfo in removed) WriteNewNfo(fix.Key, nfo, log);
+                                plugin.SaveState(state);
+                            }
+                            why = MatchOrName(plugin, state, fix.Key, fix.Value, log) ?? why;
+                        }
+                        catch (Exception ex) { why = ex.Message; }
+                        if (why == null) ok++;
+                        else { failed++; log.Warn($"Not fixed {fix.Key}: {why}"); }
+                    }
                 }
-                catch (Exception ex) { why = ex.Message; }
-                if (why == null) ok++;
-                else { failed++; log.Warn($"Not fixed {fix.Key}: {why}"); }
+                catch (Exception ex)
+                {
+                    failed++;
+                    log.Warn($"A quick fix asked for from the page went wrong: {ex.Message}");
+                }
+                FixMediaTask.LastResult = $"{DateTime.Now:d MMM HH:mm}: {ok} done, {failed} not done" + (failed > 0 ? $" (see log {log.FileName})" : "") + ".";
+                log.Summary(FixMediaTask.LastResult);
             }
-            _quickOk += ok;
-            _quickFailed += failed;
         }
 
         /// <summary>
@@ -465,15 +532,17 @@ namespace Emby.MediaHealth.ScheduledTasks
         /// <returns>null when it was checked, else why not.</returns>
         private async Task<string> CheckAgain(string path, HealthState state, Checker checker, Plugin plugin, ILogger log, CancellationToken ct)
         {
-            if (!state.Results.TryGetValue(path, out var old)) return "it is no longer on the list";
+            FileResult old;
+            lock (plugin.StateGate)
+                if (!state.Results.TryGetValue(path, out old)) return "it is no longer on the list";
             if (!System.IO.File.Exists(path)) return "it isn't there right now (deleted, or its drive or share is offline)";
             var cfg = plugin.Configuration;
             var options = new CheckOptions
             {
                 ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb,
-                DeepLevel = DeepCheck.Level(cfg.DeepCheck), DeepLimit = TimeSpan.FromMinutes(Math.Max(0, cfg.DeepCheckMaxMinutes)), DeepMaxReadMBps = Math.Max(0, cfg.MaxReadMBps)
+                DeepLevel = DeepCheck.Level(cfg.DeepCheck), DeepLimit = TimeSpan.FromMinutes(Math.Max(0, cfg.DeepCheckMaxMinutes)), DeepMaxReadMBps = plugin.ReadCapMBps()
             };
-            var limiter = new ReadLimiter(() => (long)Math.Max(0, cfg.MaxReadMBps) * 1000 * 1000);
+            var limiter = new ReadLimiter(() => (long)plugin.ReadCapMBps() * 1000 * 1000);
             var tools = await checker.ToolsProblem(ct).ConfigureAwait(false);
             if (tools != null) return tools;
             var r = await checker.Check(path, options, limiter, ct).ConfigureAwait(false);
@@ -533,7 +602,7 @@ namespace Emby.MediaHealth.ScheduledTasks
 
             var moved = new YearFixer.Renamed { Paths = new Dictionary<string, string>(done.Renamed, StringComparer.OrdinalIgnoreCase) };
             YearFixer.Remap(state, moved, Kinds.EpisodeRenumbered, Kinds.DuplicateEpisode);
-            Renames.Add(moved);
+            Plugin.Instance?.NoteRename(moved);
             try { _library.QueueLibraryScan(); }
             catch (Exception ex) { log.Warn($"Emby couldn't be asked to scan the library ({ex.Message}): run Scan Library Files so it finds the new names."); }
             return results;
@@ -573,7 +642,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             }
             if (done == null) return problem;
             YearFixer.Remap(state, done);
-            Renames.Add(done);
+            Plugin.Instance?.NoteRename(done);
             log.Info($"Renamed \"{done.OldFolder}\" to \"{System.IO.Path.GetFileName(done.NewFolder)}\" (Emby has {named.Name}, {year})"
                      + (done.Files.Count > 0 ? "; files inside: " + string.Join(", ", done.Files.Select(f => $"{f.Key} -> {f.Value}")) : "")
                      + ". To undo, rename them back.");

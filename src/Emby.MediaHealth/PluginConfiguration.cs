@@ -44,6 +44,15 @@ namespace Emby.MediaHealth
         /// <summary>Start no new file while anyone is playing something.</summary>
         public bool PauseWhilePlaying { get; set; } = true;
 
+        /// <summary>
+        /// The scan, the deep check, re-checks and fixes each have a queue of their own and run beside each other, up
+        /// to <see cref="HeavyJobsAtOnce"/> at a time. Off: one after the other, as before 0.6.
+        /// </summary>
+        public bool RunSideBySide { get; set; } = true;
+
+        /// <summary>How many of the four queues may read the NAS at the same moment (1 to 4).</summary>
+        public int HeavyJobsAtOnce { get; set; } = 2;
+
         /// <summary>Cap on how fast the checks read a file, MB/s (0 = no cap).</summary>
         public int MaxReadMBps { get; set; } = 30;
 
