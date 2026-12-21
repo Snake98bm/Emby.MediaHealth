@@ -87,17 +87,29 @@ namespace Emby.MediaHealth.ScheduledTasks
         private async Task Lane(Plugin plugin, HealthState state, bool rechecks, CancellationToken ct, IProgress<double> progress)
         {
             await Task.Yield();
+            // One run log for the queue's whole turn, and the slot of "Heavy NAS jobs at once" is kept from one file
+            // to the next, so the scan or the deep check can't slip in between two clicked jobs.
+            var carry = new FixWork.Carry();
+            try
+            {
             while (!ct.IsCancellationRequested)
             {
                 System.Threading.Interlocked.Increment(ref _lanesBusy);
                 bool did;
-                try { did = await new FixWork(_ffmpeg, _json, _emby, _library, _providers, _files).RunQueued(plugin, state, ct, rechecks ? null : progress, rechecks).ConfigureAwait(false); }
+                try { did = await new FixWork(_ffmpeg, _json, _emby, _library, _providers, _files) { Kept = carry }.RunQueued(plugin, state, ct, rechecks ? null : progress, rechecks).ConfigureAwait(false); }
                 finally { System.Threading.Interlocked.Decrement(ref _lanesBusy); }
                 if (did) continue;
+                carry.DropSlot();
                 // Nothing for this queue right now. While the other queue still works, keep looking: a re-check
                 // clicked during a long fix must start beside it, not after it.
                 if (System.Threading.Volatile.Read(ref _lanesBusy) == 0) break;
                 try { await Task.Delay(500, ct).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
+            }
+            }
+            finally
+            {
+                carry.DropSlot();
+                carry.Log?.Dispose();
             }
         }
     }
@@ -135,8 +147,16 @@ namespace Emby.MediaHealth.ScheduledTasks
             _rechecks = rechecks;
             try
             {
-                using (var log = new RunLog(plugin.LogDirectory, Plugin.RunLogPrefix + "-fix", _emby))
+                if (Kept != null)
+                {
+                    var log = Kept.Log ?? (Kept.Log = new RunLog(plugin.LogDirectory, Plugin.RunLogPrefix + "-fix", _emby));
                     await RunTaken(plugin, state, fixes, restores, log, cancellationToken, progress).ConfigureAwait(false);
+                }
+                else
+                {
+                    using (var log = new RunLog(plugin.LogDirectory, Plugin.RunLogPrefix + "-fix", _emby))
+                        await RunTaken(plugin, state, fixes, restores, log, cancellationToken, progress).ConfigureAwait(false);
+                }
             }
             finally
             {
@@ -151,6 +171,23 @@ namespace Emby.MediaHealth.ScheduledTasks
         }
 
         private bool _rechecks;
+
+        /// <summary>What one queue keeps from one batch of clicks to the next: its run log and its slot.</summary>
+        public sealed class Carry
+        {
+            public RunLog Log;
+            public IDisposable Slot;
+
+            public void DropSlot()
+            {
+                var slot = Slot;
+                Slot = null;
+                slot?.Dispose();
+            }
+        }
+
+        /// <summary>Set by the fix task's queues. Null: a log per call, and the slot is given back after every file.</summary>
+        public Carry Kept { get; set; }
 
         private void SetNow(string text)
         {
@@ -258,7 +295,8 @@ namespace Emby.MediaHealth.ScheduledTasks
                         // A job that reads the whole file: it waits for a slot of "Heavy NAS jobs at once" (ahead of
                         // the scan and the deep check), and for the file itself when the scan is reading it.
                         if (plugin.Slots.Running > 0) SetNow($"Waiting for a free slot: {path}");
-                        slot = await plugin.Slots.Enter(JobSlots.Click, cancellationToken).ConfigureAwait(false);
+                        if (Kept?.Slot != null) { slot = Kept.Slot; Kept.Slot = null; }
+                        else slot = await plugin.Slots.Enter(JobSlots.Click, cancellationToken).ConfigureAwait(false);
                         claimed = await plugin.Claims.Take(path, TimeSpan.FromMinutes(10), cancellationToken).ConfigureAwait(false);
                         if (!claimed) why = "another job is working on this file right now; try again when it is done";
                     }
@@ -331,7 +369,11 @@ namespace Emby.MediaHealth.ScheduledTasks
                 {
                     if (rewriting) plugin.RewriteGate.Release();
                     if (claimed) plugin.Claims.Release(path);
-                    slot?.Dispose();
+                    // More waiting in this queue: the slot goes straight to the next file.
+                    if (slot != null && Kept != null && !cancellationToken.IsCancellationRequested
+                        && (fixes.Keys.SkipWhile(k => !string.Equals(k, path, StringComparison.OrdinalIgnoreCase)).Skip(1).Any() || plugin.HasQueued(_rechecks)))
+                        Kept.Slot = slot;
+                    else slot?.Dispose();
                 }
                 plugin.FixDone(path);
                 if (why == null) ok++;

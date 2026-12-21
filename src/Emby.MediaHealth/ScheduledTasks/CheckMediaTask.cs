@@ -539,6 +539,11 @@ namespace Emby.MediaHealth.ScheduledTasks
             catch (Exception ex) { log.Warn($"The deep check queue went wrong: {ex.Message}"); }
             if (ct.IsCancellationRequested && !summary.Stopped) { summary.Stopped = true; summary.StopReason = "stopped"; }
             newlyFound.AddRange(deepFound);
+            // One line per file in the notification, also when the scan and the deep check both found something.
+            var perFile = newlyFound.GroupBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
+                .Select(g => (g.Key, string.Join(", ", g.Select(f => f.What).Distinct()))).ToList();
+            newlyFound.Clear();
+            newlyFound.AddRange(perFile);
             plugin.Slots.MustWait = null;
 
             Hold();
