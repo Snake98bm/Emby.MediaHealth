@@ -87,9 +87,11 @@ namespace Emby.MediaHealth.Core
             if (after.Duration < keep - 1 || after.Duration > keep + 2)
                 return string.Format(CultureInfo.InvariantCulture, "its length is {0:F1}s, not the picture's {1:F1}s", after.Duration, keep);
             var pictureEnd = await _checker.VideoEnd(temp, after, timeout, ct).ConfigureAwait(false);
-            if (pictureEnd == null || pictureEnd.Value - after.Start < keep - 0.5)
+            // Said apart from a picture that ends early: this used to read "its picture ends at 0.0s" (a forum report, Dec 2026).
+            if (pictureEnd == null) return "no picture could be found in the last 30 s of the trimmed copy";
+            if (pictureEnd.Value - after.Start < keep - 0.5)
                 return string.Format(CultureInfo.InvariantCulture, "its picture ends at {0:F1}s, earlier than the original's {1:F1}s",
-                    (pictureEnd ?? 0) - after.Start, keep);
+                    pictureEnd.Value - after.Start, keep);
             // Only the sound after the picture goes, which is a small part of the file.
             long a = new FileInfo(original).Length, b = new FileInfo(temp).Length;
             var expected = a * Math.Min(1, keep / Math.Max(before.Duration, 1));

@@ -179,3 +179,9 @@ Fewer findings that aren't problems, from the first full list on a real library 
 
 - **TV recordings (.ts) are no longer listed as "won't play at the start" or as 3D.** A recording's clock starts at hours, not zero, and the start test and the 3D test asked ffmpeg for a point far past the end of the file: 0 frames, or the same last frame five times. Both now count from the file's own start. The line "Invalid frame dimensions 0x0" that a recording gives before its first picture header no longer counts as a decode error. Files listed for these reasons are read again by themselves at the next run, once.
 - **Skip these file types** (Settings): enter `.ts` to leave TV recordings out of the check altogether, wherever they are. Several types are separated by spaces or commas.
+
+## 0.2.22
+
+- **Pixel shapes ffmpeg can't write exactly are no longer attempted.** The fix sets the file's pixel shape with ffmpeg's `-aspect`, which only takes numbers up to 255. For a picture like 1920x1036 (shape 480:259) or 1280x682 (640:341), the copy came out as 32767:32766 or 20801:20800 instead of 1:1, failed its check, and the original was left alone after a full copy of the file. Such files now say why at once, and their row has no Fix button. Sizes like 1920x1080, 1920x800 and 720x480 are fixed as before.
+- **A trimmed copy whose picture can't be found** now says "no picture could be found in the last 30 s of the trimmed copy" instead of "its picture ends at 0.0s".
+- **The picture's end is read from the movie's own video stream**, chosen by its number, not "the first video stream" (which can be cover art).

@@ -525,6 +525,13 @@ namespace Emby.MediaHealth.Core
 
         // ---- sound that runs on after the picture
 
+        /// <summary>
+        /// ffprobe's stream choice for one stream by its number. Not "v:0": that is the first video stream, which is
+        /// cover art in many MP4 and MKV files, so the movie's own picture was never read (a trimmed copy then "ended at
+        /// 0.0s" and every trim of such a file was refused).
+        /// </summary>
+        internal static string Only(int index) => index.ToString(CultureInfo.InvariantCulture);
+
         /// <summary>Per stream, where the last packet read ends. <paramref name="seconds"/> 0 reads to the end of the file.</summary>
         private async Task<Dictionary<int, double>> PacketEnds(string path, double from, double seconds, string streams, TimeSpan timeout, CancellationToken ct)
         {
@@ -561,7 +568,7 @@ namespace Emby.MediaHealth.Core
             double? videoEnd = last.TryGetValue(video.index, out var v) ? v : (double?)null;
             if (videoEnd == null && listed.HasValue)
             {
-                var near = await PacketEnds(path, listed.Value - 10, 30, "v:0", timeout, ct).ConfigureAwait(false);
+                var near = await PacketEnds(path, listed.Value - 10, 30, Only(video.index), timeout, ct).ConfigureAwait(false);
                 // Still picture 15 s after the listed end: the listed length is wrong, so look for the real end instead.
                 if (near != null && near.TryGetValue(video.index, out v) && v < listed.Value + 15) videoEnd = v;
             }
@@ -577,7 +584,7 @@ namespace Emby.MediaHealth.Core
         {
             var video = probe?.MainVideo;
             if (video == null) return null;
-            var last = await PacketEnds(path, probe.Start + probe.Duration - 30, 0, "v:0", timeout, ct).ConfigureAwait(false);
+            var last = await PacketEnds(path, probe.Start + probe.Duration - 30, 0, Only(video.index), timeout, ct).ConfigureAwait(false);
             return last != null && last.TryGetValue(video.index, out var v) ? v : (double?)null;
         }
 
@@ -593,7 +600,7 @@ namespace Emby.MediaHealth.Core
             var end = probe.Start + probe.Duration;
             if (video.Length.HasValue) return Math.Min(video.Start + video.Length.Value, end);
             if (probe.Duration < 90) return end;
-            var last = await PacketEnds(path, end - 30, 0, "v:0", timeout, ct).ConfigureAwait(false);
+            var last = await PacketEnds(path, end - 30, 0, Only(video.index), timeout, ct).ConfigureAwait(false);
             if (last == null) return end;
             // A seek past the last picture lands on the last pictures there are: one from before the seek point is the end.
             if (last.TryGetValue(video.index, out var v)) return v >= end - 31 ? end : v;
@@ -608,7 +615,7 @@ namespace Emby.MediaHealth.Core
             for (var i = 0; i < 16 && hi - lo > 20; i++)
             {
                 var mid = (lo + hi) / 2;
-                var ends = await PacketEnds(path, mid, 5, "v:0", timeout, ct).ConfigureAwait(false);
+                var ends = await PacketEnds(path, mid, 5, Only(videoIndex), timeout, ct).ConfigureAwait(false);
                 if (ends == null) return null;
                 // A seek past the last picture lands on the last pictures there are, so "picture here" means at or after mid.
                 if (ends.TryGetValue(videoIndex, out var v) && v >= mid - 1) { lo = mid; best = v; }
@@ -618,7 +625,7 @@ namespace Emby.MediaHealth.Core
                     if (ends.TryGetValue(videoIndex, out v) && (best == null || v > best)) best = v;
                 }
             }
-            var final = await PacketEnds(path, lo, hi - lo + 10, "v:0", timeout, ct).ConfigureAwait(false);
+            var final = await PacketEnds(path, lo, hi - lo + 10, Only(videoIndex), timeout, ct).ConfigureAwait(false);
             if (final != null && final.TryGetValue(videoIndex, out var f) && (best == null || f > best)) best = f;
             return best;
         }

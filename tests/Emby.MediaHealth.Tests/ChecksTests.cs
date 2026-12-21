@@ -73,7 +73,9 @@ public class ChecksTests
     [Fact]
     public void A_tick_box_is_only_offered_where_the_fix_can_run()
     {
-        Assert.True(Api.Fixable(Kinds.SarOdd, "/m/Sing (2016).mp4", "h264 1280x682"));
+        Assert.True(Api.Fixable(Kinds.SarOdd, "/m/Avatar (2025).mkv", "h264 1920x800"));
+        // 1280x682 is 640:341: ffmpeg would write 20801:20800, not 1:1, so there is no Fix button.
+        Assert.False(Api.Fixable(Kinds.SarOdd, "/m/Sing (2016).mp4", "h264 1280x682"));
         Assert.False(Api.Fixable(Kinds.SarOdd, "/m/Smart House (1999).avi", "mpeg4 592x448"));
         Assert.False(Api.Fixable(Kinds.SarOdd, "/m/x.mkv", "mpeg2video 720x480"));
         Assert.True(Api.Fixable(Kinds.AudioTailSilent, "/m/x.mkv", "mpeg2video 720x480"));
@@ -475,5 +477,30 @@ public class ChecksTests
             Assert.False(string.IsNullOrWhiteSpace(k.Title));
             Assert.False(string.IsNullOrWhiteSpace(k.Fix));
         }
+    }
+
+    [Theory]
+    [InlineData(1920, 1080, null)]          // 16:9
+    [InlineData(1920, 800, null)]           // 12:5
+    [InlineData(720, 480, null)]            // 3:2
+    [InlineData(1920, 1036, "480:259")]     // the forum's 32767:32766
+    [InlineData(1280, 682, "640:341")]      // Sing (2016) on Brad's Emby: ffmpeg writes 20801:20800
+    public void A_shape_ffmpeg_cannot_write_exactly_is_not_attempted(int width, int height, string dar)
+    {
+        var why = SarFixer.Inexact(width, height, new Ratio(1, 1));
+        if (dar == null) Assert.Null(why);
+        else
+        {
+            Assert.Contains($"{width}x{height}", why);
+            Assert.Contains(dar, why);
+            Assert.Contains("left alone", why);
+        }
+    }
+
+    [Fact]
+    public void Ffprobe_is_given_the_main_video_by_its_stream_number()
+    {
+        Assert.Equal("2", Checker.Only(2));
+        Assert.Equal("0", Checker.Only(0));
     }
 }

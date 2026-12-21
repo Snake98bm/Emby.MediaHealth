@@ -65,6 +65,21 @@ namespace Emby.MediaHealth.Core
             return null;
         }
 
+        /// <summary>
+        /// Why ffmpeg can't give this picture exactly the <paramref name="target"/> pixel shape, or null when it can. The
+        /// container's shape is set with -aspect, and ffmpeg reads that with numbers no bigger than 255: a 1920x1036
+        /// picture's 480:259 comes out as 32767:32766, still a hair off square, so the fixed copy failed its check after a
+        /// full copy of the file (a forum report, Dec 2026: 6 of 7 MP4s, "the file's pixel shape is 28801:28800").
+        /// </summary>
+        public static string Inexact(int width, int height, Ratio target)
+        {
+            if (width <= 0 || height <= 0) return null;
+            var dar = new Ratio(width * target.Num, height * target.Den);
+            if (dar.Num <= 255 && dar.Den <= 255) return null;
+            return $"ffmpeg can't set a {width}x{height} picture to exactly {target} (its shape {dar} needs numbers above 255), " +
+                   "so a fixed copy would still be a hair off; the file was left alone";
+        }
+
         public static IList<string> RemuxArgs(string input, string output, string codec, Ratio target, int width, int height)
         {
             var dar = new Ratio(width * target.Num, height * target.Den);
@@ -85,6 +100,8 @@ namespace Emby.MediaHealth.Core
         public async Task<(string Temp, string Problem)> MakeFixedCopy(string path, Probe before, Ratio target, TimeSpan timeout, CancellationToken ct)
         {
             var video = before.MainVideo;
+            var inexact = Inexact(video.width, video.height, target);
+            if (inexact != null) return (null, inexact);
             var temp = path + Leftovers.TempSuffix;
             BackupManager.TryDelete(temp);
             var args = RemuxArgs(path, temp, video.codec_name, target, video.width, video.height);

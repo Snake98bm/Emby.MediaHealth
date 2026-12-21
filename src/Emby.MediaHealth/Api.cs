@@ -623,8 +623,17 @@ namespace Emby.MediaHealth
         {
             if (kind == Kinds.AudioTailSilent) return TailTrimmer.CannotFix(path) == null;
             if (kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken || kind == Kinds.YearMismatch || kind == Kinds.TitleMismatch || kind == Kinds.EpisodeRenumbered || MediaRemover.CanDelete(kind)) return true;
-            var codec = (video ?? "").Split(' ')[0];
-            return SarFixer.CannotFix(path, codec) == null;
+            var parts = (video ?? "").Split(' ');
+            var codec = parts[0];
+            if (SarFixer.CannotFix(path, codec) != null) return false;
+            // Pixels a hair off square are fixed to 1:1: no Fix button where ffmpeg can't write that exactly.
+            if (kind == Kinds.SarOdd && parts.Length > 1)
+            {
+                var size = parts[1].Split('x');
+                if (size.Length == 2 && int.TryParse(size[0], out var w) && int.TryParse(size[1], out var h) && SarFixer.Inexact(w, h, new Ratio(1, 1)) != null)
+                    return false;
+            }
+            return true;
         }
 
         // "Show 01x02 Title", as CheckMediaTask.DisplayName writes an episode.
