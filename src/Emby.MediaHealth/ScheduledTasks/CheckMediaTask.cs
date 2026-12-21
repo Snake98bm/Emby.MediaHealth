@@ -119,6 +119,9 @@ namespace Emby.MediaHealth.ScheduledTasks
             var cleaned = FixRunner.CleanOldBackups(state, cfg.KeepBackupDays, log, DateTime.UtcNow);
             if (cleaned > 0) log.Info($"Deleted {cleaned} backups older than {cfg.KeepBackupDays} days");
 
+            var again = state.ApplyRechecks();
+            if (again > 0) log.Info($"{again} files listed as not playing at the start or as 3D are read again: this version tests recordings the right way");
+
             var items = FindItems(cfg);
             var inLibrary = new HashSet<string>(items.Select(i => i.Path), StringComparer.OrdinalIgnoreCase);
             // Forget files Emby no longer lists (deleted or renamed), so the page shows only what is there.

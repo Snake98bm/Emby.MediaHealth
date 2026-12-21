@@ -457,7 +457,10 @@ namespace Emby.MediaHealth.Core
             @"decode_slice_header|concealing|Last message repeated|Invalid NAL unit size|error while decoding MB|" +
             @"top block unavailable|left block unavailable|SEI type|Application provided invalid|" +
             // Old AVIs: MP3 audio that starts mid-frame, and a first picture that is not a keyframe. They play.
-            @"Header missing|first frame is no keyframe|aist#[^\]]*\] Error submitting packet to decoder|" +
+            // A broadcast recording (.ts) starts in the middle of a group of pictures: the packets before the first
+            // picture header give this line, and then it plays.
+            @"Invalid frame dimensions 0x0|" +
+                        @"Header missing|first frame is no keyframe|aist#[^\]]*\] Error submitting packet to decoder|" +
             ErrorText.LeftOutMark,
             RegexOptions.Compiled);
 

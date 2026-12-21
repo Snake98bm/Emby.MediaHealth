@@ -77,6 +77,25 @@ public class LibraryAndRecheckTests
     }
 
     [Fact]
+    public void Files_an_older_version_may_have_listed_wrongly_are_read_again_once()
+    {
+        var state = new HealthState();
+        FileResult Rec(params Issue[] issues) => new FileResult { Stamp = new FileStamp(), Issues = new List<Issue>(issues) };
+        state.Results["a.ts"] = Rec(new Issue(Kinds.DecodeStart, "first seconds: 0 frames decoded, exit 0"));
+        state.Results["b.ts"] = Rec(new Issue(Kinds.Looks3D, "x"));
+        state.Results["c.ts"] = Rec(new Issue(Kinds.DecodeErrors, "Invalid frame dimensions 0x0"));
+        state.Results["d.mkv"] = Rec(new Issue(Kinds.Zeroed, "zeros"));
+        state.Results["e.mkv"] = Rec(new Issue(Kinds.DecodeErrors, "something else"));
+        Assert.Equal(3, state.ApplyRechecks());
+        Assert.Null(state.Results["a.ts"].Stamp);
+        Assert.NotNull(state.Results["d.mkv"].Stamp);
+        Assert.NotNull(state.Results["e.mkv"].Stamp);
+        state.Results["a.ts"].Stamp = new FileStamp();
+        Assert.Equal(0, state.ApplyRechecks());
+        Assert.NotNull(state.Results["a.ts"].Stamp);
+    }
+
+    [Fact]
     public void Check_again_is_never_part_of_a_fix()
     {
         Assert.Equal(FixWhat.None, FixWhat.All & FixWhat.Recheck);

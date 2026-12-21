@@ -295,7 +295,7 @@ namespace Emby.MediaHealth.Core
                     result.Issues.RemoveAll(i => i.Kind == Kinds.DarOdd);
                     Add(new Issue(Kinds.Looks3D, Stereo3D.Describe(layout, frames, Stereo3D.At.Length, video.width, video.height)));
                 }
-                Add(await StartTest(path, video, duration, options.ToolTimeout, ct).ConfigureAwait(false));
+                Add(await StartTest(path, video, probe.Start, duration, options.ToolTimeout, ct).ConfigureAwait(false));
                 var videoEnd = (tail?.VideoEnd ?? await PictureEnd(path, probe, options.ToolTimeout, ct).ConfigureAwait(false)) - probe.Start;
                 if (videoEnd > 60) Add(await DecodeTest(path, videoEnd - 20, 6, true, options.ToolTimeout, ct).ConfigureAwait(false));
             }
@@ -461,9 +461,9 @@ namespace Emby.MediaHealth.Core
         /// damage the test is tried again over 30 seconds, and then a minute in: a file that plays there is listed to
         /// look at, not as "won't play".
         /// </summary>
-        private async Task<Issue> StartTest(string path, ProbeStream video, double duration, TimeSpan timeout, CancellationToken ct)
+        private async Task<Issue> StartTest(string path, ProbeStream video, double fileStart, double duration, TimeSpan timeout, CancellationToken ct)
         {
-            var from = Math.Max(0, video.Start);
+            var from = FromFileStart(video.Start, fileStart);
             var first = await DecodeTest(path, from, 6, false, timeout, ct).ConfigureAwait(false);
             if (first == null || first.Kind != Kinds.DecodeStart) return first;
             var longer = await DecodeTest(path, from, 30, false, timeout, ct).ConfigureAwait(false);
@@ -476,6 +476,13 @@ namespace Emby.MediaHealth.Core
             }
             return first;
         }
+
+        /// <summary>
+        /// ffmpeg's -ss counts from the file's own start time, which it adds itself. A TV recording (.ts) starts its
+        /// clock at hours, not zero: passing the stream's start time as it stands asked for a point far past the end,
+        /// and every recording came out as "0 frames decoded" (Dec 2026, 227 recordings).
+        /// </summary>
+        public static double FromFileStart(double streamStart, double fileStart) => Math.Max(0, streamStart - Math.Max(0, fileStart));
 
         /// <summary>
         /// A test from the very start reads from the first packet, with no seek. With "-ss 0" ffmpeg seeks to the first
@@ -508,7 +515,7 @@ namespace Emby.MediaHealth.Core
             {
                 // Not enough frames left to make it 3D (an ordinary film, after three): the other reads are saved.
                 if (seen.Count(f => f != StereoLayout.None) + (Stereo3D.At.Length - n) < Stereo3D.MinFrames) break;
-                var args = Stereo3D.FrameArgs(path, probe.Start + probe.Duration * Stereo3D.At[n]);
+                var args = Stereo3D.FrameArgs(path, probe.Duration * Stereo3D.At[n]);
                 var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(args, t), timeout, ct).ConfigureAwait(false);
                 var pair = r == null ? null : Stereo3D.Parse(r.StdErr);
                 seen.Add(pair == null ? StereoLayout.None : Stereo3D.Frame(pair.Value.TopBottom, pair.Value.LeftRight));
