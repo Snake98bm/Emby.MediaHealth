@@ -64,7 +64,7 @@ namespace Emby.MediaHealth.Core
         public static FixWhat For(string kind) =>
             kind == Kinds.SarMismatch || kind == Kinds.SarOdd ? FixWhat.PixelShape
             : kind == Kinds.AudioTailSilent ? FixWhat.SilentTail
-            : kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken ? FixWhat.Nfo
+            : kind == Kinds.NfoBroken || kind == Kinds.NfoEmpty || kind == Kinds.ShowNfoBroken ? FixWhat.Nfo
             : kind == Kinds.YearMismatch ? FixWhat.Year
             : kind == Kinds.TitleMismatch ? FixWhat.Title
             : kind == Kinds.EpisodeRenumbered ? FixWhat.Episode

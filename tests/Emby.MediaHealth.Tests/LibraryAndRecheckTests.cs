@@ -200,6 +200,34 @@ public class LibraryAndRecheckTests
     }
 
     [Fact]
+    public void An_empty_nfo_is_listed_apart_from_an_unreadable_one()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "mh-nfo-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var video = Path.Combine(dir, "Tremors II (1996).mkv");
+            var nfo = Path.Combine(dir, "Tremors II (1996).nfo");
+            File.WriteAllBytes(nfo, new byte[0]);
+            Assert.Equal(Kinds.NfoEmpty, Nfo.Judge(video).Kind);
+            File.WriteAllText(nfo, "  \r\n ");
+            Assert.Equal(Kinds.NfoEmpty, Nfo.Judge(video).Kind);
+            File.WriteAllText(nfo, "<movie><title>Tremors");
+            Assert.Equal(Kinds.NfoBroken, Nfo.Judge(video).Kind);
+            File.WriteAllBytes(nfo, new byte[300]);
+            Assert.Equal(Kinds.NfoBroken, Nfo.Judge(video).Kind);
+        }
+        finally { Directory.Delete(dir, true); }
+
+        // Both have the same fix, and a finding made by an older version moves to the new group.
+        Assert.Equal(FixWhat.Nfo, FixRunner.For(Kinds.NfoEmpty));
+        Assert.True(Kinds.CanFix(Kinds.NfoEmpty));
+        var old = new List<Issue> { new Issue(Kinds.NfoBroken, "a.nfo: it is empty"), new Issue(Kinds.NfoBroken, "b.nfo: it holds only zeros") };
+        Nfo.Regroup(old);
+        Assert.Equal(new[] { Kinds.NfoEmpty, Kinds.NfoBroken }, old.Select(i => i.Kind));
+    }
+
+    [Fact]
     public void Check_again_is_never_part_of_a_fix()
     {
         Assert.Equal(FixWhat.None, FixWhat.All & FixWhat.Recheck);

@@ -69,6 +69,11 @@ namespace Emby.MediaHealth.Core
         public const string TitleMismatch = "title_mismatch";
         public const string NfoBroken = "nfo_broken";
         public const string ShowNfoBroken = "show_nfo_broken";
+        /// <summary>A .nfo with nothing in it: its own group, apart from one that is there but can't be read.</summary>
+        public const string NfoEmpty = "nfo_empty";
+
+        /// <summary>A finding about the video's own .nfo (empty, or unreadable).</summary>
+        public static bool IsNfoFile(string kind) => kind == NfoBroken || kind == NfoEmpty;
         public const string EpisodeMismatch = "episode_mismatch";
         public const string EpisodeRenumbered = "episode_renumbered";
         public const string EpisodeUnnumbered = "episode_unnumbered";
@@ -113,7 +118,9 @@ namespace Emby.MediaHealth.Core
             (TitleMismatch, "Matched to a different title than the folder's", "Check the title Emby shows. If it is the wrong one, tick the file and use Re-match (when a suggested match is shown on its line), or use Identify in Emby. If it is right, either mark it as fine (a translated or alternative title) or use the rename button, which sets the folder to Emby's title."),
             (NfoBroken, "Metadata file (.nfo) can't be read",
                 "Emby can't use this file, so the match may be lost at the next library scan. Delete the .nfo and refresh the item's metadata so Emby writes a new one, or repair the file."),
-            (ShowNfoBroken, "The show's metadata file (tvshow.nfo) can't be read",
+            (NfoEmpty, "Metadata file (.nfo) is empty",
+                "The .nfo is there but has nothing in it (0 bytes, or only blank space), so Emby gets no match from it and the match may be lost at the next library scan. Delete the .nfo and refresh the item's metadata so Emby writes a new one."),
+            (ShowNfoBroken, "The show's metadata file (tvshow.nfo) is empty or can't be read",
                 "Listed once per show, on its first episode. Emby can't use this file, so the show's match may be lost at the next library scan. Delete tvshow.nfo and refresh the show's metadata so Emby writes a new one, or repair the file."),
             (EpisodeRenumbered, "File name has an older episode number (the title matches Emby's)",
                 "Emby has the same episode title as the file name but another number, so the file is the right episode and only its number is out of date: TheTVDB renumbers seasons now and then, and Emby follows it. Nothing is wrong with the video. The rename button sets the file name to Emby's number, so the two agree again. Or mark it as fine and leave the names as they are."),
@@ -131,11 +138,12 @@ namespace Emby.MediaHealth.Core
         };
 
         /// <summary>The kinds the plugin can fix itself, with a backup.</summary>
-        public static bool CanFix(string kind) => kind == SarMismatch || kind == SarOdd || kind == AudioTailSilent || kind == NfoBroken || kind == ShowNfoBroken || kind == YearMismatch || kind == TitleMismatch || kind == EpisodeRenumbered || MediaRemover.CanDelete(kind);
+        public static bool CanFix(string kind) => kind == SarMismatch || kind == SarOdd || kind == AudioTailSilent || kind == NfoBroken || kind == NfoEmpty || kind == ShowNfoBroken || kind == YearMismatch || kind == TitleMismatch || kind == EpisodeRenumbered || MediaRemover.CanDelete(kind);
 
         /// <summary>What the Fix button under a group of this kind does.</summary>
         public static string FixNote(string kind) =>
             kind == AudioTailSilent ? "Cuts the file where the picture ends (stream copy, no re-encode), with a backup. The end is checked for silence again first."
+            : kind == NfoEmpty ? "Backs up the empty .nfo and takes it away, then has Emby write a new one from what it knows. Emby only writes one when the library has Nfo ticked under Metadata savers. The video itself is not touched."
             : kind == NfoBroken || kind == ShowNfoBroken ? "Backs up the unreadable .nfo and takes it away, then has Emby write a new one from what it knows. Emby only writes one when the library has Nfo ticked under Metadata savers. The video itself is not touched."
             : kind == YearMismatch ? "Only for files where Emby's year is the right one. Renames the folder, and the files in it that carry the old year in their name, to Emby's year, then has Emby scan the library. Nothing is rewritten or deleted; renaming back undoes it. For a show this renames the show's folder. Don't tick a file Emby matched to the wrong title: use Identify in Emby for that."
             : kind == TitleMismatch ? "Only for files where Emby's title is the right one. Renames the folder to Emby's title and year, and the files in it that are named after the old folder, then has Emby scan the library. Nothing is rewritten or deleted; renaming back undoes it. For a show this renames the show's folder. Don't tick a file Emby matched to the wrong title: use Identify in Emby for that."
@@ -166,7 +174,7 @@ namespace Emby.MediaHealth.Core
                 case Missing: return "access";
                 case Zeroed: case ContentsChanged: case CopyDiffers: case Unreadable: case ZeroByte: case NoVideo:
                 case DecodeStart: case TruncatedEnd: case DecodeErrors: case DeepErrors: case PictureEndsEarly: return "damaged";
-                case YearMismatch: case TitleMismatch: case NfoBroken: case ShowNfoBroken: case EpisodeMismatch: case EpisodeRenumbered:
+                case YearMismatch: case TitleMismatch: case NfoBroken: case NfoEmpty: case ShowNfoBroken: case EpisodeMismatch: case EpisodeRenumbered:
                 case EpisodeUnnumbered: case SeasonFolderMismatch: case DuplicateEpisode: return "labeled";
                 case SarMismatch: case SarOdd: case DarOdd: case Looks3D: case AudioTailSilent: case AudioTailSound: return "picture";
                 case VeryShort: case LowBitrate: return "quality";

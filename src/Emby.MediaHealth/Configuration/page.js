@@ -160,7 +160,7 @@ define(['loading'], function (loading) {
                             f.SuggestUrl ? h('a', { href: f.SuggestUrl, target: '_blank', rel: 'noopener noreferrer', class: 'button-link', text: f.Suggest }) : h('span', { text: f.Suggest })
                         ]));
                     }
-                    if (g.Kind === 'nfo_broken' || g.Kind === 'show_nfo_broken') {
+                    if (g.Kind === 'nfo_broken' || g.Kind === 'nfo_empty' || g.Kind === 'show_nfo_broken') {
                         var shown = h('div', { style: 'display:none' });
                         if (f.NfoPath) extra.push(h('div', { class: 'mh-path', text: f.NfoPath }));
                         var fetched = null;

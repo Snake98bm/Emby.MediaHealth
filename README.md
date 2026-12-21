@@ -194,6 +194,7 @@ Two fixes that were refused by their own after-check (forum report):
 - **Problems are sorted by kind**: Can't access, Won't play or damaged, Labeled wrong, Picture and sound, Short or low quality, and Not finished.
 - **A file with more than one problem is marked** with a colored bar and a line saying how many problems it has and which the others are. Mark as fine still clears only the one kind on that file.
 - **A fix or delete first makes sure it is still the same file.** Before a pixel-shape fix, a trim or a delete starts, the file's size and date are compared with what the check recorded. If a new copy was put in its place since, nothing is done to it: the line on the page says so and the file is checked again.
+- **An empty .nfo has its own group**, "Metadata file (.nfo) is empty", apart from one that is there but can't be read. The fix is the same. Findings already on the list move over by themselves.
 - **Fixed: a click made while another fix or re-check was running could sit waiting.** With no full check running, a second "Check if playable" or Fix click was only picked up at the next click after the first had ended. It is now taken as soon as the one in hand is done, and shows on the "Next" list meanwhile.
 
 ## 0.5.1

@@ -530,7 +530,7 @@ namespace Emby.MediaHealth
             var state = Plugin.State.Load();
             var path = request.Path ?? "";
             // Only for a file that has such a finding: the path comes from the browser.
-            if (!state.Results.TryGetValue(path, out var r) || !r.Issues.Any(i => i.Kind == request.Kind && (i.Kind == Kinds.NfoBroken || i.Kind == Kinds.ShowNfoBroken)))
+            if (!state.Results.TryGetValue(path, out var r) || !r.Issues.Any(i => i.Kind == request.Kind && (Kinds.IsNfoFile(i.Kind) || i.Kind == Kinds.ShowNfoBroken)))
                 return new NfoDto { Note = "That finding is no longer on the list. Click Refresh." };
             var nfo = NfoPath(path, r.Issues.First(i => i.Kind == request.Kind));
             if (nfo == null) return new NfoDto { Note = "The .nfo isn't there any more." };
@@ -643,7 +643,7 @@ namespace Emby.MediaHealth
         internal static bool Fixable(string kind, string path, string video)
         {
             if (kind == Kinds.AudioTailSilent) return TailTrimmer.CannotFix(path) == null;
-            if (kind == Kinds.NfoBroken || kind == Kinds.ShowNfoBroken || kind == Kinds.YearMismatch || kind == Kinds.TitleMismatch || kind == Kinds.EpisodeRenumbered || MediaRemover.CanDelete(kind)) return true;
+            if (Kinds.IsNfoFile(kind) || kind == Kinds.ShowNfoBroken || kind == Kinds.YearMismatch || kind == Kinds.TitleMismatch || kind == Kinds.EpisodeRenumbered || MediaRemover.CanDelete(kind)) return true;
             var codec = (video ?? "").Split(' ')[0];
             return SarFixer.CannotFix(path, codec) == null;
         }
@@ -703,7 +703,7 @@ namespace Emby.MediaHealth
                         Suggest = x.Issue.SuggestIds != null && x.Issue.SuggestIds.Count > 0 ? MatchSuggestion.Describe(x.Issue.SuggestName, x.Issue.SuggestYear, x.Issue.SuggestIds) : null,
                         SuggestUrl = x.Issue.SuggestIds != null ? MatchSuggestion.Url(x.Issue.SuggestIds, x.Path != null && x.Result.Name != null && x.Result.ItemId != null && IsEpisodeName(x.Result.Name)) : null,
                         // No look at the share here (the page asks every 10 seconds): the name is in the finding.
-                        NfoPath = g.Key == Kinds.NfoBroken ? NfoPath(x.Path, x.Issue) : null,
+                        NfoPath = Kinds.IsNfoFile(g.Key) ? NfoPath(x.Path, x.Issue) : null,
                         Others = x.Result.Issues.Where(i => i.Kind != g.Key && !state.IsIgnored(x.Path, i.Kind)).Select(i => i.Kind).Distinct()
                             .OrderBy(Kinds.Order).Select(k => Kinds.Title(k) + (Kinds.CanFix(k) ? " (has a fix)" : "")).ToList()
                     }).ToList()

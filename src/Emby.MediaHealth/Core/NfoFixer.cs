@@ -68,7 +68,7 @@ namespace Emby.MediaHealth.Core
                     ? "its .nfo can't be opened right now (in use, or no rights to it), so it was left alone: nothing is known about what is in it"
                     : "there is nothing left to fix: no unreadable .nfo is there any more"));
             if (state.Results.TryGetValue(videoPath, out var r))
-                r.Issues = r.Issues.Where(i => i.Kind != Kinds.NfoBroken && i.Kind != Kinds.ShowNfoBroken || Still(videoPath, i.Kind)).ToList();
+                r.Issues = r.Issues.Where(i => !Kinds.IsNfoFile(i.Kind) && i.Kind != Kinds.ShowNfoBroken || Still(videoPath, i.Kind)).ToList();
             return (removed, problem);
         }
 
