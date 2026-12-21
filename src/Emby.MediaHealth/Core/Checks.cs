@@ -27,6 +27,9 @@ namespace Emby.MediaHealth.Core
         /// <summary>A re-match was asked of Emby for this finding: when, in words for the list. It stays listed until Emby shows the new title.</summary>
         public string Asked { get; set; }
 
+        /// <summary>What a "Check if playable" click found, with its time; shown after the detail.</summary>
+        public string Again { get; set; }
+
         /// <summary>For the same episode twice: the paths of the other copies.</summary>
         public List<string> Others { get; set; }
 

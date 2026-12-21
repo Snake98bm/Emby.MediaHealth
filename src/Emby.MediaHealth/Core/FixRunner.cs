@@ -27,6 +27,8 @@ namespace Emby.MediaHealth.Core
         Episode = 64,
         /// <summary>The file deleted (with a backup): a damaged file or a second copy, from the button only.</summary>
         Delete = 128,
+        /// <summary>Not a fix: the file is checked again now, from the button.</summary>
+        Recheck = 256,
         All = PixelShape | SilentTail
     }
 

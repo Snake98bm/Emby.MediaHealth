@@ -2,7 +2,7 @@ define(['loading'], function (loading) {
     'use strict';
 
     var pluginId = '27febe6d-0e83-4dcd-a564-2cecaf4780c2';
-    var bools = ['CheckMovies', 'CheckEpisodes', 'PauseWhilePlaying', 'DecodeTests', 'AutoFixPixelShape', 'KeepChecksums', 'AutoTrimSilentTail', 'LimitFixSpeed', 'NotifyOnFindings', 'ShowInSidebar', 'AutoUpdate', 'RestartForUpdate', 'UpdateToBeta'];
+    var bools = ['CheckMovies', 'CheckEpisodes', 'CheckNewFiles', 'PauseWhilePlaying', 'DecodeTests', 'AutoFixPixelShape', 'KeepChecksums', 'AutoTrimSilentTail', 'LimitFixSpeed', 'NotifyOnFindings', 'ShowInSidebar', 'AutoUpdate', 'RestartForUpdate', 'UpdateToBeta'];
     var ints = ['MaxMinutesPerRun', 'MaxReadMBps', 'ZeroSampleStepMiB', 'RecheckDays', 'DeepCheckMaxMinutes', 'KeepBackupDays', 'KeepLogDays', 'SilentBelowDb'];
     var texts = ['OnlyPathContains', 'BackupMode', 'BackupFolder', 'DeepCheck'];
 
@@ -98,6 +98,18 @@ define(['loading'], function (loading) {
                     var ignore = h('button', { type: 'button', class: 'mh-btn mh-small', text: f.Ignored ? 'Put back' : 'Mark as fine', onclick: function () {
                         post('MediaHealth/Ignore', { Path: f.Path, Kind: g.Kind, Undo: f.Ignored, IncludeIgnored: el('mhShowIgnored').checked }).then(draw);
                     } });
+                    // Under it, per row: read this one file again now, and (where the group's fix is a delete) delete it.
+                    var rowButtons = [ignore];
+                    if (!f.Ignored) {
+                        rowButtons.push(h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Check if playable', title: 'Reads this file again now and tests whether it opens and plays', onclick: function () {
+                            post('MediaHealth/Fix', { Paths: f.Path, Kind: g.Kind, Action: 'recheck' }).then(draw);
+                        } }));
+                        if (g.Confirm && f.CanFix) rowButtons.push(h('button', { type: 'button', class: 'mh-btn mh-small mh-danger', text: 'Delete file', onclick: function () {
+                            var name = String(f.Path || '').split(/[\\/]/).pop();
+                            if (!window.confirm('Delete this file?\n' + name)) return;
+                            post('MediaHealth/Fix', { Paths: f.Path, Kind: g.Kind, Action: '' }).then(draw);
+                        } }));
+                    }
                     var extra = [];
                     if (f.Suggest) {
                         extra.push(h('div', { class: 'mh-suggest' }, [
@@ -157,7 +169,7 @@ define(['loading'], function (loading) {
                         h('td', {}, [tick]),
                         h('td', {}, [itemLink(f), h('div', { style: 'font-weight:600;word-break:break-all', text: String(f.Path || '').split(/[\\/]/).pop() }), h('div', { class: 'mh-path', text: f.Path + ' (' + f.SizeGiB + ' GiB)' })]),
                         h('td', {}, [h('div', { text: f.Detail })].concat(extra)),
-                        h('td', {}, [ignore])
+                        h('td', {}, [h('div', { class: 'mh-rowbtns' }, rowButtons)])
                     ]);
                 });
                 var table = h('table', {}, rows);
@@ -181,6 +193,14 @@ define(['loading'], function (loading) {
                         draw(r);
                     });
                 } });
+                var againButton = h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Check ticked again', title: 'Reads the ticked files again now, for example after you put a new copy in place', onclick: function () {
+                    var paths = Array.prototype.map.call(table.querySelectorAll('input[data-path]:checked'), function (c) { return c.getAttribute('data-path'); });
+                    if (!paths.length) return;
+                    post('MediaHealth/Fix', { Paths: paths.join('\n'), Kind: g.Kind, Action: 'recheck' }).then(function (r) {
+                        Array.prototype.forEach.call(table.querySelectorAll('input[data-path]:checked'), function (c) { c.checked = false; });
+                        draw(r);
+                    });
+                } });
                 var allTick = h('input', { type: 'checkbox', onchange: function () {
                     Array.prototype.forEach.call(table.querySelectorAll('input[data-path]'), function (c) { c.checked = allTick.checked; });
                     enable();
@@ -191,6 +211,7 @@ define(['loading'], function (loading) {
                     if (matchButton) matchButton.disabled = !any;
                     var all = table.querySelectorAll('input[data-path]').length, on = table.querySelectorAll('input[data-path]:checked').length;
                     fineButton.disabled = !on;
+                    againButton.disabled = !on;
                     allTick.checked = on > 0 && on === all;
                 }
                 table.addEventListener('change', enable);
@@ -205,7 +226,7 @@ define(['loading'], function (loading) {
                     h('summary', { text: g.Title + ' (' + g.Items.length + ')' }),
                     h('div', { class: 'mh-fix', text: 'Suggested fix: ' + g.Fix }),
                     buttons,
-                    h('div', { class: 'mh-buttons', style: 'padding:0 1em' }, [h('label', { class: 'mh-check', style: 'margin:0' }, [allTick, ' Select all']), fineButton]),
+                    h('div', { class: 'mh-buttons', style: 'padding:0 1em' }, [h('label', { class: 'mh-check', style: 'margin:0' }, [allTick, ' Select all']), fineButton, againButton]),
                     listBox
                 ]));
                 // A long list scrolls in its own box, and stays where it was scrolled to when the page draws again.
@@ -356,12 +377,45 @@ define(['loading'], function (loading) {
             el('mhRunAtField').style.display = every === 'Daily' || every === 'Weekly' ? '' : 'none';
         }
 
+        // "Libraries to check": every box ticked is saved as "no choice", so a library added later is checked too.
+        var librariesLoaded = false;
+        function drawLibraries(list) {
+            var box = el('mhLibraries');
+            box.textContent = '';
+            (Array.isArray(list) ? list : []).forEach(function (l) {
+                var label = document.createElement('label');
+                label.className = 'mh-check';
+                var input = document.createElement('input');
+                input.type = 'checkbox';
+                input.className = 'mhLibrary';
+                input.value = l.Id || l.Name;
+                input.checked = !!l.Ticked;
+                label.appendChild(input);
+                label.appendChild(document.createTextNode(' ' + l.Name));
+                if (l.Folders) {
+                    var where = document.createElement('span');
+                    where.className = 'mh-help';
+                    where.textContent = '  ' + l.Folders;
+                    label.appendChild(where);
+                }
+                box.appendChild(label);
+            });
+            if (!Array.isArray(list) || !list.length) box.textContent = 'Emby lists no libraries.';
+            librariesLoaded = true;
+        }
+        function chosenLibraries() {
+            var all = Array.prototype.slice.call(view.querySelectorAll('.mhLibrary'));
+            var ticked = all.filter(function (x) { return x.checked; });
+            return ticked.length === all.length ? [] : ticked.map(function (x) { return x.value; });
+        }
+
         function loadSettings() {
             api().getPluginConfiguration(pluginId).then(function (c) {
                 var f = el('mhSettings');
                 bools.forEach(function (k) { view.querySelector('[name=' + k + ']').checked = !!c[k]; });
                 ints.concat(texts).forEach(function (k) { view.querySelector('[name=' + k + ']').value = c[k] == null ? '' : c[k]; });
                 showBackupFields();
+                getJson('MediaHealth/Libraries').then(drawLibraries, function () { el('mhLibraries').textContent = 'Could not load the libraries.'; });
                 return getJson('MediaHealth/Schedule').then(showSchedule, function () { });
             });
         }
@@ -374,6 +428,15 @@ define(['loading'], function (loading) {
                 bools.forEach(function (k) { c[k] = view.querySelector('[name=' + k + ']').checked; });
                 ints.forEach(function (k) { c[k] = parseInt(view.querySelector('[name=' + k + ']').value, 10) || 0; });
                 texts.forEach(function (k) { c[k] = view.querySelector('[name=' + k + ']').value; });
+                if (librariesLoaded) {
+                    var libs = chosenLibraries();
+                    if (view.querySelectorAll('.mhLibrary').length && !view.querySelectorAll('.mhLibrary:checked').length) {
+                        loading.hide();
+                        view.querySelectorAll('.mhSavedNote').forEach(function (x) { x.textContent = 'Not saved: tick at least one library.'; });
+                        return Promise.reject('nolib');
+                    }
+                    c.Libraries = libs;
+                }
                 var every = view.querySelector('[name=RunEvery]').value;
                 var apply = scheduleChanged && !!every;
                 if (apply) {
@@ -386,8 +449,9 @@ define(['loading'], function (loading) {
             }).then(function () {
                 loading.hide();
                 view.querySelectorAll('.mhSavedNote').forEach(function (x) { x.textContent = 'Saved.'; });
-            }, function () {
+            }, function (why) {
                 loading.hide();
+                if (why === 'nolib') return;
                 view.querySelectorAll('.mhSavedNote').forEach(function (x) { x.textContent = 'Could not save.'; });
             });
         });

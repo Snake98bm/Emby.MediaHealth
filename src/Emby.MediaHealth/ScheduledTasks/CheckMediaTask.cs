@@ -202,8 +202,13 @@ namespace Emby.MediaHealth.ScheduledTasks
                 if (fresh.Count > 0) newlyFound.Add((item.Path, RunNotice.What(fresh)));
             }
 
-            var due = items.Where(i => IsDue(state, i.Path, cfg)).ToList();
-            log.Info($"MediaHealth: {items.Count} files in the library, {due.Count} to check now");
+            // Started because Emby added files: only the ones never read; re-checks wait for the scheduled run.
+            var newOnly = plugin.TakeNewFilesOnly();
+            var due = items.Where(i => newOnly ? IsNew(state, i.Path) : IsDue(state, i.Path, cfg)).ToList();
+            if (cfg.Libraries != null && cfg.Libraries.Any(l => !string.IsNullOrWhiteSpace(l))) log.Info("Only the libraries ticked in Settings are checked");
+            log.Info(newOnly
+                ? $"MediaHealth: started for files Emby has just added. {items.Count} files in the library, {due.Count} new to check now"
+                : $"MediaHealth: {items.Count} files in the library, {due.Count} to check now");
 
             var checker = new Checker(FfmpegRunner.FromEmby(_ffmpeg), _json);
             var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
@@ -619,6 +624,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             if (cfg.CheckMovies) types.Add("Movie");
             if (cfg.CheckEpisodes) types.Add("Episode");
             if (types.Count == 0) return new List<BaseItem>();
+            var roots = Libraries.Roots(LibraryList(_library), cfg.Libraries);
             return _library.GetItemList(new InternalItemsQuery
                 {
                     Recursive = true,
@@ -627,6 +633,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                     HasPath = true
                 })
                 .Where(i => !i.IsShortcut && !string.IsNullOrEmpty(i.Path) && !i.Path.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                .Where(i => Libraries.Covers(roots, i.Path))
                 .Where(i => string.IsNullOrWhiteSpace(cfg.OnlyPathContains) || i.Path.IndexOf(cfg.OnlyPathContains.Trim(), StringComparison.OrdinalIgnoreCase) >= 0)
                 .Where(i => !string.IsNullOrEmpty(Path.GetExtension(i.Path)))
                 .GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
@@ -634,6 +641,21 @@ namespace Emby.MediaHealth.ScheduledTasks
                 .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
+
+        /// <summary>Emby's libraries with their folders; empty when Emby can't list them.</summary>
+        internal static List<LibraryInfo> LibraryList(ILibraryManager library)
+        {
+            try
+            {
+                return library.GetVirtualFolders()
+                    .Select(f => new LibraryInfo { Id = f.ItemId, Name = f.Name, Locations = f.Locations ?? new string[0] })
+                    .OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            }
+            catch (Exception) { return new List<LibraryInfo>(); }
+        }
+
+        /// <summary>Never read yet: no record, or a record made only from what Emby says.</summary>
+        internal static bool IsNew(HealthState state, string path) => !state.Results.TryGetValue(path, out var r) || r.Stamp == null;
 
         private static string[] MatchedNames(BaseItem item)
         {

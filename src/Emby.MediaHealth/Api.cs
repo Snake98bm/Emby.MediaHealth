@@ -93,6 +93,20 @@ namespace Emby.MediaHealth
         public string Text { get; set; }
     }
 
+    [Route("/MediaHealth/Libraries", "GET", Summary = "Emby's libraries, for the Settings list", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class GetLibraries : IReturn<List<LibraryDto>>
+    {
+    }
+
+    public class LibraryDto
+    {
+        public string Id { get; set; }
+        public string Name { get; set; }
+        public string Folders { get; set; }
+        public bool Ticked { get; set; }
+    }
+
     [Route("/MediaHealth/CleanBackups", "GET", Summary = "How the look for backup files on no list is going", IsHidden = true)]
     [Authenticated(Roles = "Admin")]
     public class GetCleanBackups : IReturn<CleanBackupsDto>
@@ -386,6 +400,16 @@ namespace Emby.MediaHealth
 
         public object Get(GetSchedule request) => ScheduleNow();
 
+        public object Get(GetLibraries request)
+        {
+            var chosen = (Plugin.Configuration.Libraries ?? new string[0]).Where(c => !string.IsNullOrWhiteSpace(c)).ToList();
+            return CheckMediaTask.LibraryList(_library).Select(l => new LibraryDto
+            {
+                Id = l.Id, Name = l.Name, Folders = string.Join(", ", l.Locations ?? new string[0]),
+                Ticked = chosen.Count == 0 || chosen.Any(c => string.Equals(c, l.Id, StringComparison.OrdinalIgnoreCase) || string.Equals(c, l.Name, StringComparison.OrdinalIgnoreCase))
+            }).ToList();
+        }
+
         public object Post(SetSchedule request)
         {
             var cfg = Plugin.Configuration;
@@ -435,6 +459,15 @@ namespace Emby.MediaHealth
             var paths = Lines(request.Paths);
             var state = Plugin.State.Load();
             // Only files on the list: the paths come from the browser.
+            if (string.Equals(request.Action, "recheck", StringComparison.OrdinalIgnoreCase))
+            {
+                // Only files on the list under this kind: the paths come from the browser.
+                var again = paths.Where(p => state.Results.TryGetValue(p, out var r) && r.Issues.Any(i => i.Kind == request.Kind)).ToList();
+                if (again.Count == 0) return Build(false, "Nothing to check: none of those files are on the list. Click Refresh.");
+                Plugin.QueueFixes(again.Select(p => new KeyValuePair<string, FixWhat>(p, FixWhat.Recheck)));
+                _tasks.QueueIfNotRunning<FixMediaTask>();
+                return Build(false, $"Checking {again.Count} file{(again.Count == 1 ? "" : "s")} again, started at {DateTime.Now:HH:mm}. A big file takes as long as it takes to read.");
+            }
             var what = FixRunner.For(request.Kind ?? "");
             if (what == FixWhat.None) return Build(false, "Nothing to fix: that kind of finding has no fix here.");
             var match = string.Equals(request.Action, "match", StringComparison.OrdinalIgnoreCase);
@@ -639,7 +672,7 @@ namespace Emby.MediaHealth
                         Path = x.Path,
                         Name = x.Result.Name,
                         ItemId = x.Result.ItemId,
-                        Detail = x.Issue.Detail + (x.Issue.Asked != null ? " " + x.Issue.Asked : ""),
+                        Detail = x.Issue.Detail + (x.Issue.Asked != null ? " " + x.Issue.Asked : "") + (x.Issue.Again != null ? " " + x.Issue.Again : ""),
                         SizeGiB = Math.Round((x.Result.Stamp?.Size ?? x.Result.SizeHint) / 1073741824.0, 1),
                         Ignored = x.Ignored,
                         CanFix = Kinds.CanFix(g.Key) && !state.IsRestored(x.Path) && Fixable(g.Key, x.Path, x.Result.Video),

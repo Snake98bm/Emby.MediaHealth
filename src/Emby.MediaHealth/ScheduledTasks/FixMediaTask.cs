@@ -115,7 +115,8 @@ namespace Emby.MediaHealth.ScheduledTasks
         }
 
         private static string What(FixWhat what) =>
-            what.HasFlag(FixWhat.Match) ? "matching it again in Emby"
+            what == FixWhat.Recheck ? "checking it again"
+            : what.HasFlag(FixWhat.Match) ? "matching it again in Emby"
             : what.HasFlag(FixWhat.Year) || what.HasFlag(FixWhat.Title) ? "renaming its folder"
             : what.HasFlag(FixWhat.Delete) ? "deleting it"
             : what.HasFlag(FixWhat.Episode) ? "renaming it to Emby's episode number"
@@ -195,6 +196,17 @@ namespace Emby.MediaHealth.ScheduledTasks
                         }
                         FixMediaTask.Now = $"Fixing {n + 1} of {fixes.Count} ({What(fix.Value)}): {path}" + (eta != null ? $". It {eta}." : "");
                         string why;
+                        if (fix.Value == FixWhat.Recheck)
+                        {
+                            try { why = await CheckAgain(path, state, checker, plugin, log, cancellationToken).ConfigureAwait(false); }
+                            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { break; }
+                            catch (Exception ex) { why = ex.Message; }
+                            plugin.SaveState(state);
+                            if (why == null) ok++;
+                            else { failed++; log.Warn($"Not checked {path}: {why}"); }
+                            progress?.Report(100.0 * ++n / fixes.Count);
+                            continue;
+                        }
                         try
                         {
                             // More than one kind can be ticked for the same file: each is done in turn, the rename last
@@ -302,6 +314,39 @@ namespace Emby.MediaHealth.ScheduledTasks
                 foreach (var i in other.Issues.Where(i => (i.Kind == Kinds.YearMismatch || i.Kind == Kinds.TitleMismatch) && i.SuggestIds != null
                                             && MatchSuggestion.Describe(i.SuggestName, i.SuggestYear, i.SuggestIds) == now && i.Detail == issue.Detail))
                     i.Asked = asked;
+            return null;
+        }
+
+        /// <summary>
+        /// Checks one file again now, in full, because someone asked: after a new copy was put in its place, or to
+        /// see whether a finding was a one-off. What Emby says about it (its match, its episode number) is kept as it
+        /// was: the next check run judges that afresh.
+        /// </summary>
+        /// <returns>null when it was checked, else why not.</returns>
+        private async Task<string> CheckAgain(string path, HealthState state, Checker checker, Plugin plugin, ILogger log, CancellationToken ct)
+        {
+            if (!state.Results.TryGetValue(path, out var old)) return "it is no longer on the list";
+            if (!System.IO.File.Exists(path)) return "it isn't there right now (deleted, or its drive or share is offline)";
+            var cfg = plugin.Configuration;
+            var options = new CheckOptions
+            {
+                ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb,
+                DeepLevel = DeepCheck.Level(cfg.DeepCheck), DeepLimit = TimeSpan.FromMinutes(Math.Max(0, cfg.DeepCheckMaxMinutes)), DeepMaxReadMBps = Math.Max(0, cfg.MaxReadMBps)
+            };
+            var limiter = new ReadLimiter(() => (long)Math.Max(0, cfg.MaxReadMBps) * 1000 * 1000);
+            var tools = await checker.ToolsProblem(ct).ConfigureAwait(false);
+            if (tools != null) return tools;
+            var r = await checker.Check(path, options, limiter, ct).ConfigureAwait(false);
+            if (r.Stamp == null && r.Issues.Count == 0) return "it can't be reached right now (drive or share offline?)";
+            r.Name = old.Name;
+            r.ItemId = old.ItemId;
+            r.Issues.AddRange(old.Issues.Where(i => CheckMediaTask.EmbySide.Contains(i.Kind) || i.Kind == Kinds.DuplicateEpisode));
+            state.Results[path] = r;
+            var found = r.Issues.Where(i => !CheckMediaTask.EmbySide.Contains(i.Kind) && i.Kind != Kinds.DuplicateEpisode).ToList();
+            var note = Checker.AgainNote(found.Select(i => i.Kind), cfg.DecodeTests, DateTime.Now);
+            foreach (var i in found) i.Again = note;
+            log.Info($"Checked again \"{path}\": " + (found.Count == 0 ? "nothing wrong with the file now, it opens and plays"
+                : string.Join("; ", found.Select(i => $"{Kinds.Title(i.Kind)} ({i.Detail})"))));
             return null;
         }
 
