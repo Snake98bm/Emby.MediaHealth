@@ -186,3 +186,11 @@ Two fixes that were refused by their own after-check (forum report):
 
 - **Pixel shape on MP4**: frame sizes like 1916x1036 came out a hair off square again (28801:28800, 32767:32766) and the fixed copy was thrown away. ffmpeg's `-aspect` option rounds the shape to numbers up to 255. The fix now leaves that option out when it can't carry the shape exactly, and tries the other way before giving up.
 - **Silent end trim**: "its picture ends at 0.0s" on a copy that was fine. When no picture was found in the copy's last half minute (another track keeps the file long, or cover art is listed as the first video), that was taken for no picture at all. The last picture is now looked for, and cover art is never taken for the film's video in any test.
+
+## 0.5.1
+
+- **An update no longer waits for a running check before it restarts Emby** (with "Restart Emby after an update" on). A check only reads and saves as it goes, so it is stopped by the restart and started again two minutes after Emby is back. A fix, restore, delete or backup clean-up is still never cut short, and it still waits while someone is watching or recording.
+- **Deletes and other quick fixes no longer wait in line.** A delete, a folder or episode rename, a re-match or an .nfo fix takes a moment, so it is now done at once on its own, also while a pixel-shape fix or a "check again" of another file is running. Fixes that copy or read a whole video (pixel shape, silent end, check again) still go one after the other.
+- **"Next" list.** Under the line that says what is being done now, the page lists what is waiting, in order.
+- **"Check again" says so.** The line at the top read "Fixing 1 of 16 (checking it again)" although a re-check only reads the file. It now reads "Checking again, 1 of 16".
+- **The page no longer jumps while you use it.** The lists are redrawn only when something in them changed, and the row you are looking at stays where it is on the screen.

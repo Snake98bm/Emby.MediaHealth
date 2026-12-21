@@ -291,6 +291,12 @@ namespace Emby.MediaHealth
 
         /// <summary>What is being fixed this moment; null when nothing is.</summary>
         public string FixNow { get; set; }
+
+        /// <summary>What comes after it: the rest of the batch in hand, then the clicks that wait. The first 15.</summary>
+        public List<string> FixNext { get; set; }
+
+        /// <summary>How many wait in all.</summary>
+        public int FixNextCount { get; set; }
         public int Checked { get; set; }
         public int WithProblems { get; set; }
         public List<GroupDto> Groups { get; set; }
@@ -638,6 +644,7 @@ namespace Emby.MediaHealth
             var state = Plugin.State.Load();
             // Clicks that wait for the running task's next save are shown already.
             Plugin.ApplyIgnores(state, false);
+            var waiting = (FixMediaTask.Next ?? new List<string>()).Concat(Plugin.WaitingFixes()).ToList();
             var running = IsRunning<CheckMediaTask>();
             var worker = _tasks.ScheduledTasks.FirstOrDefault(w => w.ScheduledTask is CheckMediaTask);
             var status = running
@@ -689,6 +696,8 @@ namespace Emby.MediaHealth
                 Running = running || IsRunning<FixMediaTask>() || FixMediaTask.Now != null,
                 FixStatus = FixMediaTask.LastResult,
                 FixNow = FixMediaTask.Now,
+                FixNext = waiting.Take(15).ToList(),
+                FixNextCount = waiting.Count,
                 // A record without a check time is a wrong match listed before the file itself was read.
                 Checked = state.Results.Count(kv => kv.Value.CheckedUtc != default(DateTime)),
                 WithProblems = state.Results.Count(kv => kv.Value.Issues.Any(i => !state.IsIgnored(kv.Key, i.Kind))),

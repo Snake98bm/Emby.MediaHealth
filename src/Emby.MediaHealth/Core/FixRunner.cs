@@ -73,7 +73,14 @@ namespace Emby.MediaHealth.Core
 
         public static FixWhat For(IEnumerable<Issue> issues) => issues.Aggregate(FixWhat.None, (w, i) => w | For(i.Kind));
 
+        /// <summary>Done in a moment (delete, rename, re-match, .nfo), with no copy or full read of the video.</summary>
+        public static bool IsQuick(FixWhat what) =>
+            what != FixWhat.None && (what & ~(FixWhat.Nfo | FixWhat.Year | FixWhat.Title | FixWhat.Match | FixWhat.Episode | FixWhat.Delete)) == FixWhat.None;
+
         public static bool IsFixable(IEnumerable<Issue> issues) => For(issues) != FixWhat.None;
+
+        /// <summary>Held whenever the list of results is touched: a quick fix of another file may run beside this one.</summary>
+        public object Gate { get; set; } = new object();
 
         /// <returns>null when fixed, else why not.</returns>
         public async Task<string> Fix(string path, HealthState state, Func<HealthState, bool> save, BackupMode mode, string backupFolder,
@@ -157,12 +164,17 @@ namespace Emby.MediaHealth.Core
                 copiesBackup && FreeSpace.VolumeOf(dir) == FreeSpace.VolumeOf(backupFolder));
             if (room != null) return room;
 
-            state.InProgress = path;
-            save(state);
+            lock (Gate)
+            {
+                state.InProgress = path;
+                save(state);
+            }
             try
             {
                 var (temp, problem) = await makeCopy().ConfigureAwait(false);
                 if (temp == null) return problem;
+                lock (Gate)
+                {
 
                 var stamp = FileStamp.Of(path);
                 var kept = BackupLedger.OriginalOf(state, path, stamp, File.Exists, out var replaced);
@@ -186,12 +198,16 @@ namespace Emby.MediaHealth.Core
                     r.Hash = null;
                 }
                 return null;
+                }
             }
             finally
             {
-                state.InProgress = null;
-                Leftovers.Clean(path);
-                save(state);
+                lock (Gate)
+                {
+                    state.InProgress = null;
+                    Leftovers.Clean(path);
+                    save(state);
+                }
             }
         }
 
