@@ -215,7 +215,7 @@ namespace Emby.MediaHealth.Core
             if (codec != "h264" && codec != "hevc") return null;
             var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(new List<string>
             {
-                "-nostdin", "-hide_banner", "-i", path, "-map", "0:v:0", "-c", "copy", "-bsf:v", "trace_headers",
+                "-nostdin", "-hide_banner", "-i", path, "-map", "0:V:0", "-c", "copy", "-bsf:v", "trace_headers",
                 "-frames:v", "1", "-f", "null", "-"
             }, t), timeout, ct).ConfigureAwait(false);
             return r == null ? null : Aspect.FromTraceHeaders(r.StdErr);
@@ -493,7 +493,7 @@ namespace Emby.MediaHealth.Core
         {
             var args = new List<string> { "-nostdin", "-hide_banner", "-loglevel", "error" };
             if (start >= 1) { args.Add("-ss"); args.Add(start.ToString("0.00", CultureInfo.InvariantCulture)); }
-            args.AddRange(new[] { "-i", path, "-t", seconds.ToString(CultureInfo.InvariantCulture), "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-progress", "pipe:1", "-" });
+            args.AddRange(new[] { "-i", path, "-t", seconds.ToString(CultureInfo.InvariantCulture), "-map", "0:V:0", "-map", "0:a:0?", "-f", "null", "-progress", "pipe:1", "-" });
             return args;
         }
 
@@ -561,7 +561,7 @@ namespace Emby.MediaHealth.Core
             double? videoEnd = last.TryGetValue(video.index, out var v) ? v : (double?)null;
             if (videoEnd == null && listed.HasValue)
             {
-                var near = await PacketEnds(path, listed.Value - 10, 30, "v:0", timeout, ct).ConfigureAwait(false);
+                var near = await PacketEnds(path, listed.Value - 10, 30, "V:0", timeout, ct).ConfigureAwait(false);
                 // Still picture 15 s after the listed end: the listed length is wrong, so look for the real end instead.
                 if (near != null && near.TryGetValue(video.index, out v) && v < listed.Value + 15) videoEnd = v;
             }
@@ -577,8 +577,13 @@ namespace Emby.MediaHealth.Core
         {
             var video = probe?.MainVideo;
             if (video == null) return null;
-            var last = await PacketEnds(path, probe.Start + probe.Duration - 30, 0, "v:0", timeout, ct).ConfigureAwait(false);
-            return last != null && last.TryGetValue(video.index, out var v) ? v : (double?)null;
+            var from = probe.Start + probe.Duration - 30;
+            var last = await PacketEnds(path, from, 0, "V:0", timeout, ct).ConfigureAwait(false);
+            if (last == null) return null;
+            if (last.TryGetValue(video.index, out var v)) return v;
+            // No picture in the last half minute: another track (a subtitle, chapters, a data track) keeps the file
+            // long after the cut. The last picture is looked for instead of being taken for missing.
+            return await SearchVideoEnd(path, video.index, from, timeout, ct).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -593,7 +598,7 @@ namespace Emby.MediaHealth.Core
             var end = probe.Start + probe.Duration;
             if (video.Length.HasValue) return Math.Min(video.Start + video.Length.Value, end);
             if (probe.Duration < 90) return end;
-            var last = await PacketEnds(path, end - 30, 0, "v:0", timeout, ct).ConfigureAwait(false);
+            var last = await PacketEnds(path, end - 30, 0, "V:0", timeout, ct).ConfigureAwait(false);
             if (last == null) return end;
             // A seek past the last picture lands on the last pictures there are: one from before the seek point is the end.
             if (last.TryGetValue(video.index, out var v)) return v >= end - 31 ? end : v;
@@ -608,7 +613,7 @@ namespace Emby.MediaHealth.Core
             for (var i = 0; i < 16 && hi - lo > 20; i++)
             {
                 var mid = (lo + hi) / 2;
-                var ends = await PacketEnds(path, mid, 5, "v:0", timeout, ct).ConfigureAwait(false);
+                var ends = await PacketEnds(path, mid, 5, "V:0", timeout, ct).ConfigureAwait(false);
                 if (ends == null) return null;
                 // A seek past the last picture lands on the last pictures there are, so "picture here" means at or after mid.
                 if (ends.TryGetValue(videoIndex, out var v) && v >= mid - 1) { lo = mid; best = v; }
@@ -618,7 +623,7 @@ namespace Emby.MediaHealth.Core
                     if (ends.TryGetValue(videoIndex, out v) && (best == null || v > best)) best = v;
                 }
             }
-            var final = await PacketEnds(path, lo, hi - lo + 10, "v:0", timeout, ct).ConfigureAwait(false);
+            var final = await PacketEnds(path, lo, hi - lo + 10, "V:0", timeout, ct).ConfigureAwait(false);
             if (final != null && final.TryGetValue(videoIndex, out var f) && (best == null || f > best)) best = f;
             return best;
         }
