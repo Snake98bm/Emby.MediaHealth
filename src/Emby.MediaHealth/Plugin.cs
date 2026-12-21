@@ -155,6 +155,13 @@ namespace Emby.MediaHealth
             try { WorkQueued?.Invoke(); } catch (Exception) { }
         }
 
+        private int _newFilesOnly;
+
+        /// <summary>The next check run reads only files never checked (set when Emby adds files).</summary>
+        internal void AskNewFilesOnly() => System.Threading.Interlocked.Exchange(ref _newFilesOnly, 1);
+
+        internal bool TakeNewFilesOnly() => System.Threading.Interlocked.Exchange(ref _newFilesOnly, 0) == 1;
+
         /// <summary>Whether a Fix, Re-match or Restore click is waiting to be done.</summary>
         internal bool HasQueuedWork
         {

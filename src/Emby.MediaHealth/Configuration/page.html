@@ -15,6 +15,9 @@
         #mediaHealthPage .mh-btn.mh-primary { background: var(--mh-accent); border-color: var(--mh-accent); color: #fff; font-weight: 600; }
         #mediaHealthPage .mh-btn.mh-small { padding: .25em .6em; font-size: .88em; }
         #mediaHealthPage .mh-btn:disabled { opacity: .45; cursor: default; }
+        #mediaHealthPage .mh-rowbtns { display: flex; flex-direction: column; gap: .35em; width: 10.5em; margin-left: auto; }
+        #mediaHealthPage .mh-rowbtns .mh-btn { justify-content: center; white-space: nowrap; }
+        #mediaHealthPage .mh-btn.mh-danger { border-color: #c62828; color: #c62828; }
         #mediaHealthPage .mh-buttons { display: flex; flex-wrap: wrap; gap: .6em; align-items: center; margin: .8em 0; }
         #mediaHealthPage .mh-group { border: 1px solid var(--mh-line); border-radius: 8px; margin: 1em 0; }
         #mediaHealthPage .mh-group summary { cursor: pointer; padding: .8em 1em; font-weight: 600; }
@@ -130,6 +133,11 @@
         <form id="mhSettings">
           <label class="mh-check"><input type="checkbox" name="CheckMovies"> Check movies</label>
           <label class="mh-check"><input type="checkbox" name="CheckEpisodes"> Check TV episodes</label>
+          <div class="mh-field"><label>Libraries to check</label>
+            <div id="mhLibraries" class="mh-scroll"></div>
+            <div class="mh-help">Untick a library to leave it out, for example Live TV recordings. Files in a library that is left out are not read, and what was listed for them comes off the Problems tab at the next run. With every box ticked, libraries added later are checked too.</div></div>
+          <label class="mh-check"><input type="checkbox" name="CheckNewFiles"> Check new files when Emby adds them</label>
+          <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">About five minutes after Emby has added a new movie or episode, the check starts by itself and reads only the files it has never read. Re-checks of older files stay with the scheduled run. It still waits while anyone is watching, when that is ticked below.</div>
           <div class="mh-field"><label>Only files whose path contains</label><input type="text" name="OnlyPathContains"><div class="mh-help">Leave empty for every file.</div></div>
           <div class="mh-field"><label>Start the check</label>
             <select name="RunEvery"><option value="" hidden>As set in Emby's Scheduled Tasks</option><option value="Daily">Every day</option><option value="Weekly">Every week (Sunday)</option><option value="Monthly">Every month (30 days)</option></select>

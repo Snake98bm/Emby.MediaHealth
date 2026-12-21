@@ -114,20 +114,85 @@ namespace Emby.MediaHealth.Core
         /// </summary>
         public async Task<(Probe Probe, bool TimedOut)> ProbeOrTimeout(string path, TimeSpan timeout, CancellationToken ct)
         {
+            var (probe, timedOut, _) = await ProbeWhy(path, timeout, ct).ConfigureAwait(false);
+            return (probe, timedOut);
+        }
+
+        /// <summary>As <see cref="ProbeOrTimeout"/>, with what ffprobe said when it couldn't read the file.</summary>
+        public async Task<(Probe Probe, bool TimedOut, string Error)> ProbeWhy(string path, TimeSpan timeout, CancellationToken ct)
+        {
             var r = await WithTimeout(t => _ffmpeg.RunFfprobe(new List<string> { "-v", "error", "-show_format", "-show_streams", "-of", "json", path }, t), timeout, ct).ConfigureAwait(false);
-            if (r == null) return (null, true);
+            if (r == null) return (null, true, null);
             // The tool itself didn't start: that says nothing about this file, so the run must not list it as damaged.
             if (r.StartFailed) throw new InvalidOperationException(r.StdErr);
             try
             {
                 var p = string.IsNullOrWhiteSpace(r.StdOut) ? null : _json.DeserializeFromString<Probe>(r.StdOut);
                 if (p != null) p.streams = p.streams ?? new List<ProbeStream>();
-                return (r.Success && p?.format != null ? p : null, false);
+                var ok = r.Success && p?.format != null;
+                return (ok ? p : null, false, ok ? null : r.StdErr);
             }
             catch (Exception)
             {
-                return (null, false);
+                return (null, false, r.StdErr);
             }
+        }
+
+        /// <summary>
+        /// Why a file can't be opened, in words: what ffprobe said (its own text, shortened), what that usually
+        /// means, and whether the file's first block is all zeros (then its header is gone).
+        /// </summary>
+        /// <summary>Findings that mean a player can't open the file or shows nothing from its start.</summary>
+        private static readonly string[] NotPlayable = { Kinds.Unreadable, Kinds.NoVideo, Kinds.ZeroByte, Kinds.DecodeStart, Kinds.Missing };
+
+        /// <summary>
+        /// The line a "Check if playable" click leaves on each finding that is still there: whether the file opens and
+        /// its start plays, and that the finding was seen again.
+        /// </summary>
+        public static string AgainNote(IEnumerable<string> kindsFound, bool decodeTests, DateTime when)
+        {
+            var kinds = (kindsFound ?? new string[0]).ToList();
+            var at = when.ToString("d MMM HH:mm");
+            if (kinds.Any(k => NotPlayable.Contains(k))) return $"Checked again {at}: it still can't be played.";
+            return decodeTests
+                ? $"Checked again {at}: the file opens and its start and end play, but this problem is still there."
+                : $"Checked again {at}: the file opens (the play tests are switched off in Settings), but this problem is still there.";
+        }
+
+        public static string WhyUnreadable(string ffprobeError, bool? startsWithZeros)
+        {
+            var said = (ffprobeError ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).Distinct().Take(3).ToList();
+            var text = "ffprobe can't read it";
+            if (said.Count > 0)
+            {
+                var own = string.Join("; ", said.Select(l => l.Length > 160 ? l.Substring(0, 160) + "…" : l));
+                text += ": \"" + own + "\"";
+            }
+            var all = string.Join(" ", said);
+            string means = null;
+            if (startsWithZeros == true) means = "the file starts with a block of zeros, so its header is gone: a copy or download that never finished, or a damaged disk block";
+            else if (all.IndexOf("moov atom not found", StringComparison.OrdinalIgnoreCase) >= 0) means = "an MP4 whose index is missing, which is written last: the copy or download stopped before the end";
+            else if (all.IndexOf("EBML header parsing failed", StringComparison.OrdinalIgnoreCase) >= 0) means = "it doesn't begin like a Matroska (.mkv) file: its start is overwritten or it is another kind of file";
+            else if (all.IndexOf("Invalid data found when processing input", StringComparison.OrdinalIgnoreCase) >= 0) means = "its start is not what its file type calls for: damaged, or not a video at all";
+            else if (all.IndexOf("Permission denied", StringComparison.OrdinalIgnoreCase) >= 0) means = "Emby's account has no right to read it: not damage";
+            else if (all.IndexOf("No such file", StringComparison.OrdinalIgnoreCase) >= 0 || all.IndexOf("network", StringComparison.OrdinalIgnoreCase) >= 0) means = "the file or its share couldn't be reached at that moment: check it again";
+            return means == null ? text : text + ". Likely: " + means + ".";
+        }
+
+        private static bool? StartsWithZeros(string path)
+        {
+            try
+            {
+                using (var s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    var buffer = new byte[64 * 1024];
+                    var read = s.Read(buffer, 0, buffer.Length);
+                    if (read < 4096) return null;
+                    for (var i = 0; i < read; i++) if (buffer[i] != 0) return false;
+                    return true;
+                }
+            }
+            catch (Exception) { return null; }
         }
 
         /// <summary>
@@ -174,11 +239,11 @@ namespace Emby.MediaHealth.Core
                 return result;
             }
 
-            var (probe, probeTimedOut) = await ProbeOrTimeout(path, options.ToolTimeout, ct).ConfigureAwait(false);
+            var (probe, probeTimedOut, probeError) = await ProbeWhy(path, options.ToolTimeout, ct).ConfigureAwait(false);
             if (probe == null)
                 Add(probeTimedOut
                     ? new Issue(Kinds.TestTimeout, "ffprobe took longer than " + AudioTail.Span(options.ToolTimeout.TotalSeconds) + " to open it; the disk may have been busy")
-                    : new Issue(Kinds.Unreadable, "ffprobe can't read it"));
+                    : new Issue(Kinds.Unreadable, WhyUnreadable(probeError, StartsWithZeros(path))));
             var video = probe?.MainVideo;
             var duration = probe?.Duration ?? 0;
             result.DurationSeconds = Math.Round(duration, 1);

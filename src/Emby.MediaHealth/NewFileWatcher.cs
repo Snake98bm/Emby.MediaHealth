@@ -1,0 +1,93 @@
+using System;
+using System.Linq;
+using System.Threading;
+using Emby.MediaHealth.ScheduledTasks;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Plugins;
+using MediaBrowser.Model.Logging;
+using MediaBrowser.Model.Tasks;
+
+namespace Emby.MediaHealth
+{
+    /// <summary>
+    /// The setting "Check new files when Emby adds them": a few minutes after Emby has added the last new movie or
+    /// episode, the check is started for files never read. Several files added together (a season, a library scan)
+    /// make one run. While a check or fix already runs, it waits and tries again.
+    /// </summary>
+    public class NewFileWatcher : IServerEntryPoint
+    {
+        /// <summary>Quiet time after the last added file before the check starts: a copy may still be going on.</summary>
+        internal static TimeSpan Wait = TimeSpan.FromMinutes(5);
+
+        private readonly ILibraryManager _library;
+        private readonly ITaskManager _tasks;
+        private readonly ILogger _log;
+        private readonly object _lock = new object();
+        private Timer _timer;
+
+        public NewFileWatcher(ILibraryManager library, ITaskManager tasks, ILogManager logs)
+        {
+            _library = library;
+            _tasks = tasks;
+            _log = logs.GetLogger("MediaHealth");
+        }
+
+        public void Run() => _library.ItemAdded += OnAdded;
+
+        public void Dispose()
+        {
+            _library.ItemAdded -= OnAdded;
+            lock (_lock) { _timer?.Dispose(); _timer = null; }
+        }
+
+        /// <summary>Whether an added item is one the check would read, by the settings.</summary>
+        internal static bool Counts(PluginConfiguration cfg, bool isMovie, bool isEpisode, string path)
+        {
+            if (cfg == null || !cfg.CheckNewFiles) return false;
+            if (string.IsNullOrEmpty(path) || path.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return false;
+            if (string.IsNullOrEmpty(System.IO.Path.GetExtension(path))) return false;
+            if (isMovie) return cfg.CheckMovies;
+            if (isEpisode) return cfg.CheckEpisodes;
+            return false;
+        }
+
+        private void OnAdded(object sender, ItemChangeEventArgs e)
+        {
+            try
+            {
+                var item = e?.Item;
+                if (item == null || item.IsVirtualItem) return;
+                if (!Counts(Plugin.Instance?.Configuration, item is Movie, item is Episode, item.Path)) return;
+                Arm(Wait);
+            }
+            catch (Exception) { }
+        }
+
+        private void Arm(TimeSpan after)
+        {
+            lock (_lock)
+            {
+                if (_timer == null) _timer = new Timer(_ => Fire(), null, after, Timeout.InfiniteTimeSpan);
+                else _timer.Change(after, Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        private void Fire()
+        {
+            try
+            {
+                var plugin = Plugin.Instance;
+                if (plugin == null || !plugin.Configuration.CheckNewFiles) return;
+                var busy = _tasks.ScheduledTasks.Any(w => (w.ScheduledTask is CheckMediaTask || w.ScheduledTask is FixMediaTask) && w.State != TaskState.Idle);
+                if (busy) { Arm(Wait); return; }
+                plugin.AskNewFilesOnly();
+                _log.Info("MediaHealth: Emby added new files, starting the check for them");
+                _tasks.QueueScheduledTask<CheckMediaTask>();
+            }
+            catch (Exception ex) { _log.Warn("MediaHealth: could not start the check for new files: " + ex.Message); }
+        }
+    }
+}

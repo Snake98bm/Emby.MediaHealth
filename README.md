@@ -166,3 +166,11 @@ Fewer findings that aren't problems, from the first full list on a real library 
 
 - **Time left goes by the last hour**, not the whole run: a check that ran fast all night and slow all morning showed the average of the two, which was neither. When the last hour and the run's average are far apart, both are shown, as a range.
 - **Specials named without a number** are no longer listed as the same episode twice when their names differ: a film and its "Introduction", or another film Emby gave the same number (11 Babylon 5 files).
+
+## 0.2.20
+
+- **Libraries to check** (Settings): a tick box for each Emby library. Untick one to leave it out, for example Live TV recordings. Files in a library that is left out are not read, and what was listed for them comes off the Problems tab at the next run. With every box ticked, libraries added later are checked too.
+- **Check new files when Emby adds them** (Settings, off as installed): about five minutes after Emby has added the last new movie or episode, the check starts by itself and reads only the files it has never read. Several files added together make one run. Re-checks of older files stay with the scheduled run.
+- **Three buttons on every row**: Mark as fine, **Check if playable** (reads that one file again now and says whether it opens and its start and end play), and, in the groups whose fix is a delete, **Delete file** (asks first, keeps a backup like the group's delete button).
+- **Check ticked again** on every group, for several files at once: after you put a new copy in place, or when a share was offline during the check.
+- **Why a file can't be opened**: the finding now quotes what ffprobe said and what it most likely means (the file starts with zeros, an MP4 whose index is missing because the copy stopped early, not a Matroska file, no right to read it, the share didn't answer), where it used to say only "ffprobe can't read it".

@@ -1,0 +1,119 @@
+using System;
+using System.Collections.Generic;
+using Emby.MediaHealth.Core;
+using Emby.MediaHealth.ScheduledTasks;
+using Xunit;
+
+namespace Emby.MediaHealth.Tests;
+
+/// <summary>0.2.20: the library list, the check for new files, checking a file again and why it can't be opened.</summary>
+public class LibraryAndRecheckTests
+{
+    private static readonly LibraryInfo[] Libs =
+    {
+        new LibraryInfo { Id = "3", Name = "Movies", Locations = new[] { @"\\nas\Emby\Movies\" } },
+        new LibraryInfo { Id = "4", Name = "TV Shows", Locations = new[] { @"\\nas\Emby\Shows", "/mnt/shows2/" } },
+        new LibraryInfo { Id = "9", Name = "Recordings", Locations = new[] { @"\\nas\TV-Recordings" } }
+    };
+
+    [Fact]
+    public void Nothing_ticked_means_every_library()
+    {
+        Assert.Null(Libraries.Roots(Libs, new string[0]));
+        Assert.Null(Libraries.Roots(Libs, null));
+        Assert.Null(Libraries.Roots(Libs, new[] { " " }));
+        Assert.True(Libraries.Covers(null, @"\\nas\TV-Recordings\Show\a.ts"));
+    }
+
+    [Fact]
+    public void Only_files_inside_a_ticked_library_are_covered()
+    {
+        var roots = Libraries.Roots(Libs, new[] { "3", "tv shows" });
+        Assert.Equal(3, roots.Count);
+        Assert.True(Libraries.Covers(roots, @"\\NAS\emby\movies\Alien (1979)\Alien.mkv"));
+        Assert.True(Libraries.Covers(roots, "/mnt/shows2/Show/S01E01.mkv"));
+        Assert.False(Libraries.Covers(roots, @"\\nas\TV-Recordings\Show\a.ts"));
+        // A folder whose name only starts the same is another folder.
+        Assert.False(Libraries.Covers(roots, @"\\nas\Emby\Movies 4K\Alien.mkv"));
+        Assert.False(Libraries.Covers(roots, @"\\nas\Emby\Movies"));
+        Assert.False(Libraries.Covers(roots, null));
+    }
+
+    [Fact]
+    public void A_ticked_library_that_is_gone_checks_nothing_rather_than_everything()
+    {
+        var roots = Libraries.Roots(Libs, new[] { "77" });
+        Assert.NotNull(roots);
+        Assert.Empty(roots);
+        Assert.False(Libraries.Covers(roots, @"\\nas\Emby\Movies\a.mkv"));
+    }
+
+    [Fact]
+    public void New_files_count_only_with_the_setting_on_and_their_kind_ticked()
+    {
+        var cfg = new PluginConfiguration();
+        Assert.False(NewFileWatcher.Counts(cfg, true, false, "/m/a.mkv"));
+        cfg.CheckNewFiles = true;
+        Assert.True(NewFileWatcher.Counts(cfg, true, false, "/m/a.mkv"));
+        Assert.True(NewFileWatcher.Counts(cfg, false, true, "/s/a.mkv"));
+        Assert.False(NewFileWatcher.Counts(cfg, false, false, "/s/a.mkv"));
+        Assert.False(NewFileWatcher.Counts(cfg, true, false, "http://x/a.mkv"));
+        Assert.False(NewFileWatcher.Counts(cfg, true, false, "/m/folder"));
+        Assert.False(NewFileWatcher.Counts(cfg, true, false, null));
+        cfg.CheckEpisodes = false;
+        Assert.False(NewFileWatcher.Counts(cfg, false, true, "/s/a.mkv"));
+        Assert.False(NewFileWatcher.Counts(null, true, false, "/m/a.mkv"));
+    }
+
+    [Fact]
+    public void A_file_is_new_until_it_has_been_read()
+    {
+        var state = new HealthState();
+        Assert.True(CheckMediaTask.IsNew(state, "/m/a.mkv"));
+        state.Results["/m/a.mkv"] = new FileResult { Issues = new List<Issue>() };
+        Assert.True(CheckMediaTask.IsNew(state, "/m/a.mkv"));
+        state.Results["/m/a.mkv"].Stamp = new FileStamp();
+        Assert.False(CheckMediaTask.IsNew(state, "/m/a.mkv"));
+    }
+
+    [Fact]
+    public void Check_again_is_never_part_of_a_fix()
+    {
+        Assert.Equal(FixWhat.None, FixWhat.All & FixWhat.Recheck);
+        Assert.Equal(FixWhat.None, FixWhat.Delete & FixWhat.Recheck);
+        foreach (var kind in new[] { Kinds.Unreadable, Kinds.Zeroed, Kinds.SarMismatch, Kinds.DuplicateEpisode, Kinds.NfoBroken })
+            Assert.False(FixRunner.For(kind).HasFlag(FixWhat.Recheck));
+    }
+
+    [Fact]
+    public void Why_it_cant_be_opened_quotes_ffprobe_and_says_what_it_means()
+    {
+        Assert.Equal("ffprobe can't read it", Checker.WhyUnreadable(null, null));
+        var moov = Checker.WhyUnreadable("[mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] moov atom not found\n/x/a.mp4: Invalid data found when processing input\n", false);
+        Assert.Contains("moov atom not found", moov);
+        Assert.Contains("stopped before the end", moov);
+        var zeros = Checker.WhyUnreadable("a.mkv: EBML header parsing failed", true);
+        Assert.Contains("starts with a block of zeros", zeros);
+        Assert.Contains("Matroska", Checker.WhyUnreadable("a.mkv: EBML header parsing failed", false));
+        Assert.Contains("not damage", Checker.WhyUnreadable("a.mkv: Permission denied", null));
+        Assert.Contains("check it again", Checker.WhyUnreadable("a.mkv: No such file or directory", null));
+        // Something unknown is quoted as it is, with no guess.
+        var odd = Checker.WhyUnreadable("something new", false);
+        Assert.Equal("ffprobe can't read it: \"something new\"", odd);
+        // Never more than three lines, and a long line is cut.
+        var many = Checker.WhyUnreadable("a\nb\nc\nd\n" + new string('x', 500), null);
+        Assert.DoesNotContain("d", many.Replace("read", ""));
+    }
+
+    [Fact]
+    public void The_note_after_a_check_says_whether_it_plays()
+    {
+        var when = new DateTime(2026, 12, 21, 7, 30, 0);
+        Assert.Contains("still can't be played", Checker.AgainNote(new[] { Kinds.Zeroed, Kinds.Unreadable }, true, when));
+        Assert.Contains("still can't be played", Checker.AgainNote(new[] { Kinds.DecodeStart }, true, when));
+        var plays = Checker.AgainNote(new[] { Kinds.Zeroed }, true, when);
+        Assert.Contains("start and end play", plays);
+        Assert.Contains("07:30", plays);
+        Assert.Contains("switched off", Checker.AgainNote(new[] { Kinds.Zeroed }, false, when));
+    }
+}

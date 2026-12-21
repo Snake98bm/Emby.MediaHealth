@@ -10,6 +10,18 @@ namespace Emby.MediaHealth
         /// <summary>Only files whose path contains this (empty = all).</summary>
         public string OnlyPathContains { get; set; } = "";
 
+        /// <summary>
+        /// The libraries to check, by Emby's library id (a name works too). Empty: every library. With a choice made,
+        /// files outside the ticked libraries (Live TV recordings, say) are not read and come off the list.
+        /// </summary>
+        public string[] Libraries { get; set; } = new string[0];
+
+        /// <summary>
+        /// Check a new movie or episode a few minutes after Emby has added it, without waiting for the next scheduled
+        /// run. Such a run reads only files that were never checked; re-checks stay with the scheduled run.
+        /// </summary>
+        public bool CheckNewFiles { get; set; } = false;
+
         /// <summary>A run stops after this long and the next run carries on (0 = no limit: the monthly run goes until done).</summary>
         public int MaxMinutesPerRun { get; set; } = 0;
 
