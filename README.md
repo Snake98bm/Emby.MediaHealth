@@ -174,3 +174,8 @@ Fewer findings that aren't problems, from the first full list on a real library 
 - **Three buttons on every row**: Mark as fine, **Check if playable** (reads that one file again now and says whether it opens and its start and end play), and, in the groups whose fix is a delete, **Delete file** (asks first, keeps a backup like the group's delete button).
 - **Check ticked again** on every group, for several files at once: after you put a new copy in place, or when a share was offline during the check.
 - **Why a file can't be opened**: the finding now quotes what ffprobe said and what it most likely means (the file starts with zeros, an MP4 whose index is missing because the copy stopped early, not a Matroska file, no right to read it, the share didn't answer), where it used to say only "ffprobe can't read it".
+
+## 0.2.21
+
+- **TV recordings (.ts) are no longer listed as "won't play at the start" or as 3D.** A recording's clock starts at hours, not zero, and the start test and the 3D test asked ffmpeg for a point far past the end of the file: 0 frames, or the same last frame five times. Both now count from the file's own start. The line "Invalid frame dimensions 0x0" that a recording gives before its first picture header no longer counts as a decode error. Files listed for these reasons are read again by themselves at the next run, once.
+- **Skip these file types** (Settings): enter `.ts` to leave TV recordings out of the check altogether, wherever they are. Several types are separated by spaces or commas.

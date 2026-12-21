@@ -81,6 +81,29 @@ namespace Emby.MediaHealth.Core
     {
         public RunSummary LastRun { get; set; }
 
+        /// <summary>
+        /// Which one-time re-checks this list has had. 1 (0.2.21): files listed as "won't play at the start" or as 3D
+        /// are read again, because recordings were listed wrongly.
+        /// </summary>
+        public int RecheckLevel { get; set; }
+
+        /// <summary>Marks for another read the files whose findings an older version may have got wrong. Returns how many.</summary>
+        public int ApplyRechecks()
+        {
+            if (RecheckLevel >= 1) return 0;
+            RecheckLevel = 1;
+            var n = 0;
+            foreach (var r in Results.Values)
+            {
+                if (r.Stamp == null || r.Issues == null) continue;
+                if (!r.Issues.Any(i => i.Kind == Kinds.DecodeStart || i.Kind == Kinds.Looks3D
+                        || i.Kind == Kinds.DecodeErrors && (i.Detail ?? "").IndexOf("Invalid frame dimensions", StringComparison.OrdinalIgnoreCase) >= 0)) continue;
+                r.Stamp = null;
+                n++;
+            }
+            return n;
+        }
+
         /// <summary>Bytes a second the last check got through, for an estimate before a new run has a pace of its own.</summary>
         public double PaceBytesPerSecond { get; set; }
 

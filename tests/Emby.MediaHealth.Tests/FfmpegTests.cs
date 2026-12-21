@@ -248,6 +248,23 @@ public sealed class FfmpegTests : IDisposable
     }
 
     [Fact]
+    public async Task A_recording_whose_clock_starts_at_hours_is_not_listed()
+    {
+        NeedFfmpeg();
+        // TV recordings (.ts) in the Dec 2026 run: the file's clock starts at hours, and every one was listed as
+        // "0 frames decoded" (and some as 3D) because the tests asked for a point far past the end.
+        var path = Path.Combine(_dir, "recording.ts");
+        var made = await _runner.RunFfmpeg(new List<string> { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "mandelbrot=size=320x240:rate=30",
+            "-f", "lavfi", "-i", "sine=duration=90", "-t", "90", "-c:v", "mpeg2video", "-b:v", "2M", "-c:a", "ac3", "-output_ts_offset", "40000", path }, CancellationToken.None);
+        Assert.True(made.Success, made.StdErr);
+        var issues = (await _checker.Check(path, new CheckOptions(), null, CancellationToken.None)).Issues;
+        Assert.DoesNotContain(issues, i => i.Kind == Kinds.DecodeStart || i.Kind == Kinds.Looks3D || i.Kind == Kinds.TruncatedEnd || i.Kind == Kinds.DecodeErrors);
+        Assert.Equal(0.4, Checker.FromFileStart(40001.8, 40001.4), 3);
+        Assert.Equal(0, Checker.FromFileStart(1.4, 1.4), 3);
+        Assert.Equal(0.5, Checker.FromFileStart(0.5, 0), 3);
+    }
+
+    [Fact]
     public async Task A_subtitle_running_past_the_movie_is_not_a_cut_short_file()
     {
         NeedFfmpeg();

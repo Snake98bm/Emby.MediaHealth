@@ -136,6 +136,7 @@
           <div class="mh-field"><label>Libraries to check</label>
             <div id="mhLibraries" class="mh-scroll"></div>
             <div class="mh-help">Untick a library to leave it out, for example Live TV recordings. Files in a library that is left out are not read, and what was listed for them comes off the Problems tab at the next run. With every box ticked, libraries added later are checked too.</div></div>
+          <div class="mh-field"><label>Skip these file types</label><input type="text" name="SkipExtensions" placeholder=".ts"><div class="mh-help">Files of these types are not checked and come off the Problems tab at the next run. For TV recordings enter .ts. Several are separated by spaces or commas, for example: .ts .m2ts. Leave empty to check every type.</div></div>
           <label class="mh-check"><input type="checkbox" name="CheckNewFiles"> Check new files when Emby adds them</label>
           <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">About five minutes after Emby has added a new movie or episode, the check starts by itself and reads only the files it has never read. Re-checks of older files stay with the scheduled run. It still waits while anyone is watching, when that is ticked below.</div>
           <div class="mh-field"><label>Only files whose path contains</label><input type="text" name="OnlyPathContains"><div class="mh-help">Leave empty for every file.</div></div>

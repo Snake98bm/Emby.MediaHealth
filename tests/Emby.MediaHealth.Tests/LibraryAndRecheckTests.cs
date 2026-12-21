@@ -77,6 +77,41 @@ public class LibraryAndRecheckTests
     }
 
     [Fact]
+    public void Files_an_older_version_may_have_listed_wrongly_are_read_again_once()
+    {
+        var state = new HealthState();
+        FileResult Rec(params Issue[] issues) => new FileResult { Stamp = new FileStamp(), Issues = new List<Issue>(issues) };
+        state.Results["a.ts"] = Rec(new Issue(Kinds.DecodeStart, "first seconds: 0 frames decoded, exit 0"));
+        state.Results["b.ts"] = Rec(new Issue(Kinds.Looks3D, "x"));
+        state.Results["c.ts"] = Rec(new Issue(Kinds.DecodeErrors, "Invalid frame dimensions 0x0"));
+        state.Results["d.mkv"] = Rec(new Issue(Kinds.Zeroed, "zeros"));
+        state.Results["e.mkv"] = Rec(new Issue(Kinds.DecodeErrors, "something else"));
+        Assert.Equal(3, state.ApplyRechecks());
+        Assert.Null(state.Results["a.ts"].Stamp);
+        Assert.NotNull(state.Results["d.mkv"].Stamp);
+        Assert.NotNull(state.Results["e.mkv"].Stamp);
+        state.Results["a.ts"].Stamp = new FileStamp();
+        Assert.Equal(0, state.ApplyRechecks());
+        Assert.NotNull(state.Results["a.ts"].Stamp);
+    }
+
+    [Fact]
+    public void File_types_on_the_skip_list_are_left_out()
+    {
+        Assert.False(Libraries.SkippedType("", "/r/a.ts"));
+        Assert.False(Libraries.SkippedType(null, "/r/a.ts"));
+        Assert.True(Libraries.SkippedType(".ts", @"\\nas\TV-Recordings\CSI Miami S03E13.TS"));
+        Assert.True(Libraries.SkippedType("ts, .m2ts", "/r/a.m2ts"));
+        Assert.True(Libraries.SkippedType("*.ts;wtv", "/r/a.wtv"));
+        Assert.False(Libraries.SkippedType(".ts", "/r/a.mkv"));
+        Assert.False(Libraries.SkippedType(".ts", "/r/a.mts"));
+        Assert.False(Libraries.SkippedType(".ts", "/r/ts"));
+        var cfg = new PluginConfiguration { CheckNewFiles = true, SkipExtensions = ".ts" };
+        Assert.False(NewFileWatcher.Counts(cfg, false, true, "/r/a.ts"));
+        Assert.True(NewFileWatcher.Counts(cfg, false, true, "/r/a.mkv"));
+    }
+
+    [Fact]
     public void Check_again_is_never_part_of_a_fix()
     {
         Assert.Equal(FixWhat.None, FixWhat.All & FixWhat.Recheck);

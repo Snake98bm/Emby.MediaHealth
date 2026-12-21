@@ -47,6 +47,16 @@ namespace Emby.MediaHealth.Core
             return false;
         }
 
+        /// <summary>Whether the file's type is on the "skip these file types" list (".ts, m2ts": dot optional, any case).</summary>
+        public static bool SkippedType(string skipExtensions, string path)
+        {
+            if (string.IsNullOrWhiteSpace(skipExtensions) || string.IsNullOrEmpty(path)) return false;
+            var ext = System.IO.Path.GetExtension(path).TrimStart('.');
+            if (ext.Length == 0) return false;
+            return skipExtensions.Split(new[] { ' ', ',', ';', '\t', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries)
+                .Any(s => string.Equals(s.Trim().TrimStart('*').TrimStart('.'), ext, StringComparison.OrdinalIgnoreCase));
+        }
+
         private static string Trim(string folder)
         {
             var t = folder.Trim().TrimEnd('\\', '/');
