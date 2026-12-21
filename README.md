@@ -187,6 +187,17 @@ Two fixes that were refused by their own after-check (forum report):
 - **Pixel shape on MP4**: frame sizes like 1916x1036 came out a hair off square again (28801:28800, 32767:32766) and the fixed copy was thrown away. ffmpeg's `-aspect` option rounds the shape to numbers up to 255. The fix now leaves that option out when it can't carry the shape exactly, and tries the other way before giving up.
 - **Silent end trim**: "its picture ends at 0.0s" on a copy that was fine. When no picture was found in the copy's last half minute (another track keeps the file long, or cover art is listed as the first video), that was taken for no picture at all. The last picture is now looked for, and cover art is never taken for the film's video in any test.
 
+## 0.6.0
+
+- **Job queues.** The scan, the deep check, re-checks ("Check if playable", "Check ticked again") and fixes each have a queue of their own and work beside each other. A click no longer stops the scan in the middle of a file, and a long deep check no longer holds up normal checking: the scan reads a file without it and hands the file to the deep check queue.
+- **"Heavy NAS jobs at once"** (Settings, default 2) is how many of the four queues may read the NAS at the same moment. The others wait for a free slot, and a job you clicked goes ahead of the scan and the deep check. The read speed limit is shared by the jobs that run. Two rewrites of a video (pixel shape, trim) never run together, and two jobs never work on the same file: the scan lets go of a file when a fix or re-check wants it.
+- **Deletes, renames, re-match and .nfo fixes are in no queue**: they are done at once, whatever else runs.
+- **A status line per queue** at the top of the page, each with its own "Next" list.
+- **Every queue saves its place every 30 seconds** (it was 2 minutes), and fixes and re-checks that were waiting or in hand when Emby stopped start again two minutes after it is back (a delete never does: it takes a fresh click). A re-check no longer holds up an update's restart.
+- **"Run the queues side by side"** (Settings, on). Off: everything goes one after the other, with the deep check inside the scan, as before.
+- **"Check all listed files again"** on the Problems tab reads every listed file again, one by one, behind anything you click yourself. A file that is gone (and that Emby no longer lists) comes off the list at once, as long as its share can be seen; a file that was replaced gets its new result.
+- Stop also drops what waits in the fix and re-check queues.
+
 ## 0.5.2
 
 - **Settings: one "What to check" section.** The library list comes first, then the choice of movies and TV episodes with a line saying how the two work together. Collections and Playlists are no longer on the list: they hold no files of their own.

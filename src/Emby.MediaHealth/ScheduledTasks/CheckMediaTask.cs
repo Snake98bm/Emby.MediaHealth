@@ -76,41 +76,57 @@ namespace Emby.MediaHealth.ScheduledTasks
                 LastResult = "Didn't run: " + TaskGate.BusyMessage + ".";
                 return;
             }
+            // The list of results is shared with the fix and re-check queues: all work on the one copy in memory.
+            var state = plugin.AcquireState();
             try
             {
+                plugin.ForgetRenames();
                 using (var log = new RunLog(plugin.LogDirectory, Plugin.RunLogPrefix, _emby))
-                    await Run(plugin, cfg, log, cancellationToken, progress).ConfigureAwait(false);
+                    await Run(plugin, cfg, state, log, cancellationToken, progress).ConfigureAwait(false);
             }
             finally
             {
-                plugin.WorkQueued = null;
+                plugin.Slots.MustWait = null;
+                ScanNow = null;
+                DeepNow = null;
+                Left = null;
+                plugin.ReleaseState();
                 TaskGate.Exit();
             }
         }
 
-        // The file being read right now is given up when a Fix click comes in (see Plugin.WorkQueued).
+        /// <summary>What the scan and the deep check queues are on, for their lines on the page; null when idle.</summary>
+        internal static volatile string ScanNow, DeepNow;
+
+        /// <summary>How many files wait in the deep check queue.</summary>
+        internal static volatile int DeepWaiting;
+
+        // The file the scan is reading right now: given up when a clicked job needs the file or, with one job at a
+        // time, the slot.
         private volatile CancellationTokenSource _file;
+        private volatile bool _gaveWay;
 
-        /// <summary>
-        /// Does what the Fix, Re-match and Restore buttons asked for, in the middle of a check. This task holds the list
-        /// of results while it runs, so it does them itself.
-        /// </summary>
-        private async Task DoQueued(Plugin plugin, HealthState state, List<YearFixer.Renamed> renames, ILogger log, CancellationToken ct)
+        private CheckOptions Options(PluginConfiguration cfg, Plugin plugin, int deepLevel) => new CheckOptions
         {
-            if (!plugin.HasQueuedWork) return;
-            log.Info("A fix was asked for from the page: doing it now, then the check carries on");
-            var work = new FixWork(_ffmpeg, _json, _emby, _library, _providers, _files);
-            try { await work.RunQueued(plugin, state, ct, null).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-            catch (Exception ex) { log.Warn($"The fix asked for from the page went wrong: {ex.Message}"); }
-            renames.AddRange(work.Renames);
-        }
+            ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb,
+            DeepLevel = deepLevel, DeepLimit = TimeSpan.FromMinutes(Math.Max(0, cfg.DeepCheckMaxMinutes)), DeepMaxReadMBps = plugin.ReadCapMBps(),
+            Hold = () => cfg.PauseWhilePlaying && _sessions.Sessions.Any(s => s.NowPlayingItem != null)
+        };
 
-        private async Task Run(Plugin plugin, PluginConfiguration cfg, RunLog log, CancellationToken ct, IProgress<double> progress)
+        private async Task Run(Plugin plugin, PluginConfiguration cfg, HealthState state, RunLog log, CancellationToken ct, IProgress<double> progress)
         {
             var started = Stopwatch.StartNew();
-            var state = plugin.State.Load();
-            if (state.InProgress != null)
+            // Other jobs (a fix, a re-check, a quick delete) work on the same list while this runs: every look at it
+            // and every change is made between Hold() and Let(), never across an await.
+            var gate = plugin.StateGate;
+            var held = false;
+            void Hold() { System.Threading.Monitor.Enter(gate); held = true; }
+            void Let() { held = false; System.Threading.Monitor.Exit(gate); }
+            try
+            {
+            Hold();
+            // (Not while a fix is rewriting a file this moment: the name on record is the one it is working on.)
+            if (state.InProgress != null && plugin.RewriteGate.CurrentCount > 0)
             {
                 log.Info($"Cleaning up after a fix that was cut short: {state.InProgress}");
                 Leftovers.Clean(state.InProgress);
@@ -166,6 +182,8 @@ namespace Emby.MediaHealth.ScheduledTasks
                 if (doubles.TryGetValue(known.Key, out var twice)) known.Value.Issues.Add(twice);
             }
 
+            Let();
+
             // For the one notification at the end of the run: what is new, and fixes that didn't work.
             var newlyFound = new List<(string Path, string What)>();
             var notFixed = new List<(string Path, string Reason)>();
@@ -178,66 +196,99 @@ namespace Emby.MediaHealth.ScheduledTasks
             foreach (var item in items)
             {
                 if (ct.IsCancellationRequested) break;
-                if (!state.Results.TryGetValue(item.Path, out var had))
+                Hold();
+                var known = state.Results.TryGetValue(item.Path, out var had);
+                var old = known ? had.Issues.Where(i => EmbySide.Contains(i.Kind)).ToList() : null;
+                Let();
+                var now = FromEmby(item, showOf);
+                if (!known)
                 {
                     // Not read yet (a first pass takes days): what Emby says about it doesn't need the file, so a wrong
                     // match is listed now. The record has no stamp, so the file still gets its full check.
-                    var early = FromEmby(item, showOf);
-                    if (early.Count == 0) continue;
-                    await Suggest(item, early, null, suggested, ct).ConfigureAwait(false);
-                    state.Results[item.Path] = new FileResult { Name = DisplayName(item), ItemId = item.Id.ToString("N"), Issues = early, SizeHint = SizeOf(item) };
-                    // In the run log too: these come from Emby's own data, before the file is read.
-                    log.Info($"{item.Path}: " + string.Join("; ", early.Select(i => $"{Kinds.Title(i.Kind)} ({i.Detail})")));
-                    var firstSeen = early.Where(i => !state.IsIgnored(item.Path, i.Kind)).ToList();
-                    if (firstSeen.Count > 0) newlyFound.Add((item.Path, RunNotice.What(firstSeen)));
+                    if (now.Count == 0) continue;
+                    await Suggest(item, now, null, suggested, ct).ConfigureAwait(false);
+                    Hold();
+                    if (!state.Results.ContainsKey(item.Path))
+                    {
+                        state.Results[item.Path] = new FileResult { Name = DisplayName(item), ItemId = item.Id.ToString("N"), Issues = now, SizeHint = SizeOf(item) };
+                        // In the run log too: these come from Emby's own data, before the file is read.
+                        log.Info($"{item.Path}: " + string.Join("; ", now.Select(i => $"{Kinds.Title(i.Kind)} ({i.Detail})")));
+                        var firstSeen = now.Where(i => !state.IsIgnored(item.Path, i.Kind)).ToList();
+                        if (firstSeen.Count > 0) newlyFound.Add((item.Path, RunNotice.What(firstSeen)));
+                    }
+                    Let();
                     continue;
                 }
-                var before = had.Issues.Where(i => EmbySide.Contains(i.Kind)).Select(i => i.Kind).ToList();
-                var old = had.Issues.Where(i => EmbySide.Contains(i.Kind)).ToList();
-                had.Issues.RemoveAll(i => EmbySide.Contains(i.Kind));
-                var now = FromEmby(item, showOf);
                 await Suggest(item, now, old, suggested, ct).ConfigureAwait(false);
-                had.Issues.AddRange(now);
-                if (had.Stamp == null) had.SizeHint = SizeOf(item);
-                had.Name = DisplayName(item);
-                had.ItemId = item.Id.ToString("N");
-                var fresh = now.Where(i => !before.Contains(i.Kind) && !state.IsIgnored(item.Path, i.Kind)).ToList();
-                if (fresh.Count > 0) newlyFound.Add((item.Path, RunNotice.What(fresh)));
+                Hold();
+                // Asked for again: a job beside this one may have put another record in its place meanwhile.
+                if (state.Results.TryGetValue(item.Path, out had))
+                {
+                    var before = had.Issues.Where(i => EmbySide.Contains(i.Kind)).Select(i => i.Kind).ToList();
+                    had.Issues.RemoveAll(i => EmbySide.Contains(i.Kind));
+                    had.Issues.AddRange(now);
+                    if (had.Stamp == null) had.SizeHint = SizeOf(item);
+                    had.Name = DisplayName(item);
+                    had.ItemId = item.Id.ToString("N");
+                    var fresh = now.Where(i => !before.Contains(i.Kind) && !state.IsIgnored(item.Path, i.Kind)).ToList();
+                    if (fresh.Count > 0) newlyFound.Add((item.Path, RunNotice.What(fresh)));
+                }
+                Let();
             }
 
             // Started because Emby added files: only the ones never read; re-checks wait for the scheduled run.
             var newOnly = plugin.TakeNewFilesOnly();
+            // With the queues side by side the deep check has a queue of its own: the scan reads a file without it,
+            // and files that only lack their deep check go straight to that queue.
+            var deepLevel = DeepCheck.Level(cfg.DeepCheck);
+            var split = plugin.SideBySide && deepLevel > 0;
+            var deepQueue = new System.Collections.Concurrent.ConcurrentQueue<BaseItem>();
+            Hold();
             var due = items.Where(i => newOnly ? IsNew(state, i.Path) : IsDue(state, i.Path, cfg)).ToList();
             // The order chosen in Settings: library by library, and within one by folder name.
             var place = Libraries.Ranker(LibraryList(_library), cfg.LibraryOrder);
             due = due.OrderBy(i => place(i.Path)).ThenBy(i => i.Path, StringComparer.OrdinalIgnoreCase).ToList();
+            if (split)
+            {
+                foreach (var only in due.Where(i => state.Results.TryGetValue(i.Path, out var p) && DeepOnlyDue(p, i.Path, cfg)).ToList())
+                {
+                    due.Remove(only);
+                    deepQueue.Enqueue(only);
+                }
+            }
+            Let();
             if (cfg.Libraries != null && cfg.Libraries.Any(l => !string.IsNullOrWhiteSpace(l))) log.Info("Only the libraries ticked in Settings are checked");
             log.Info(newOnly
                 ? $"MediaHealth: started for files Emby has just added. {items.Count} files in the library, {due.Count} new to check now"
-                : $"MediaHealth: {items.Count} files in the library, {due.Count} to check now");
+                : $"MediaHealth: {items.Count} files in the library, {due.Count} to check now" + (split ? $", {deepQueue.Count} waiting for their deep check only" : ""));
+            if (plugin.SideBySide) log.Info($"Queues side by side: up to {Math.Min(4, Math.Max(1, cfg.HeavyJobsAtOnce))} heavy jobs at once (scan, deep check, re-checks, fixes)");
 
             var checker = new Checker(FfmpegRunner.FromEmby(_ffmpeg), _json);
             var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
-            Func<int> cap = () => cfg.LimitFixSpeed ? cfg.MaxReadMBps : 0;
+            Func<int> cap = () => cfg.LimitFixSpeed ? plugin.ReadCapMBps() : 0;
             var fixer = new FixRunner(checker, new SarFixer(ffmpeg, checker) { MaxReadMBps = cap }, log, new TailTrimmer(ffmpeg, checker) { MaxReadMBps = cap })
-            { SilentBelowDb = cfg.SilentBelowDb, Unattended = true };
+            { SilentBelowDb = cfg.SilentBelowDb, Unattended = true, Gate = gate };
             var auto = (cfg.AutoFixPixelShape ? FixWhat.PixelShape : FixWhat.None) | (cfg.AutoTrimSilentTail ? FixWhat.SilentTail : FixWhat.None);
-            var limiter = new ReadLimiter(() => (long)Math.Max(0, cfg.MaxReadMBps) * 1000 * 1000)
+            var limiter = new ReadLimiter(() => (long)plugin.ReadCapMBps() * 1000 * 1000)
             {
                 // Someone pressed play while a file was half read: the read stops there until nothing is playing.
                 Hold = () => cfg.PauseWhilePlaying && _sessions.Sessions.Any(s => s.NowPlayingItem != null),
-                HoldChanged = held => log.Info(held ? "Paused in the middle of a file: something is playing" : "Carrying on: nothing is playing")
+                HoldChanged = paused => log.Info(paused ? "Paused in the middle of a file: something is playing" : "Carrying on: nothing is playing")
             };
-            var options = new CheckOptions { ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb,
-                DeepLevel = DeepCheck.Level(cfg.DeepCheck), DeepLimit = TimeSpan.FromMinutes(Math.Max(0, cfg.DeepCheckMaxMinutes)), DeepMaxReadMBps = Math.Max(0, cfg.MaxReadMBps),
-                Hold = () => cfg.PauseWhilePlaying && _sessions.Sessions.Any(s => s.NowPlayingItem != null)
-            };
-            if (options.DeepLevel > 0) log.Info($"Deep check: {DeepCheck.Words(options.DeepLevel)}, once per file");
+            if (deepLevel > 0) log.Info($"Deep check: {DeepCheck.Words(deepLevel)}, once per file" + (split ? ", in a queue of its own" : ""));
             var summary = new RunSummary { LogFile = log.FileName };
+            _scannedNow.Clear();
             var lastSave = DateTime.UtcNow;
+            // Every queue's place is on disk at most half a minute behind.
+            void SaveNow()
+            {
+                if (DateTime.UtcNow - lastSave < TimeSpan.FromSeconds(30)) return;
+                lastSave = DateTime.UtcNow;
+                Save(plugin, state);
+            }
 
             // ffprobe or ffmpeg can't be started at all: stop here, or every file would be listed as unreadable.
-            var tools = due.Count > 0 ? await checker.ToolsProblem(ct).ConfigureAwait(false) : null;
+            var tools = due.Count + deepQueue.Count > 0 ? await checker.ToolsProblem(ct).ConfigureAwait(false) : null;
             if (tools != null)
             {
                 Save(plugin, state);
@@ -246,10 +297,21 @@ namespace Emby.MediaHealth.ScheduledTasks
                 return;
             }
 
-            // A Fix click while this check runs: the file being read is given up for the moment, the fix is done, and
-            // the file is read again. A full check takes days; a click must not wait for it.
-            var renames = new List<YearFixer.Renamed>();
-            plugin.WorkQueued = () => { try { _file?.Cancel(); } catch (ObjectDisposedException) { } };
+            // With one job at a time, a clicked job (a fix, a re-check) doesn't wait for the file being read: the scan
+            // gives it up for the moment and reads it again after. With more slots the click takes the next free one.
+            plugin.Slots.MustWait = priority =>
+            {
+                if (priority <= JobSlots.Scan || (plugin.SideBySide && cfg.HeavyJobsAtOnce > 1)) return;
+                _gaveWay = true;
+                try { _file?.Cancel(); } catch (ObjectDisposedException) { }
+            };
+
+            // The deep check queue, beside the scan.
+            var scanDone = false;
+            var deepFound = new List<(string Path, string What)>();
+            var deepTask = split
+                ? Task.Run(() => DeepQueue(plugin, cfg, state, checker, deepQueue, () => scanDone, summary, deepFound, started, log, SaveNow, ct))
+                : Task.CompletedTask;
 
             // For the estimate: sizes as Emby has them (no extra reads of the share).
             var sizes = due.Select(i => { try { return Math.Max(0, i.Size); } catch (Exception) { return 0L; } }).ToList();
@@ -277,7 +339,6 @@ namespace Emby.MediaHealth.ScheduledTasks
                     Left = live ?? Eta.Early(state.PaceBytesPerSecond, allBytes - doneBytes, due.Count - n, DateTime.Now);
                 }
                 if (ct.IsCancellationRequested) { summary.Stopped = true; summary.StopReason = "stopped"; break; }
-                await DoQueued(plugin, state, renames, log, ct).ConfigureAwait(false);
                 if (cfg.MaxMinutesPerRun > 0 && started.Elapsed > TimeSpan.FromMinutes(cfg.MaxMinutesPerRun))
                 {
                     summary.Stopped = true;
@@ -285,50 +346,41 @@ namespace Emby.MediaHealth.ScheduledTasks
                     break;
                 }
                 if (cfg.PauseWhilePlaying && !await WaitWhilePlaying(plugin, log, ct).ConfigureAwait(false)) { summary.Stopped = true; summary.StopReason = "stopped"; break; }
-                if (plugin.HasQueuedWork) { n--; continue; }
 
                 var item = due[n];
                 // Its folder was renamed by a fix a moment ago: Emby lists it under the new name at the next run.
-                if (renames.Any(done => done.Map(item.Path) != item.Path)) continue;
+                if (plugin.WasRenamed(item.Path)) continue;
                 FileResult r;
-                var file = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                _file = file;
+                IDisposable slot = null;
+                var claimed = false;
                 try
                 {
-                    // A click that came in while the token was being set up.
-                    if (plugin.HasQueuedWork) { n--; continue; }
+                var file = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                _file = file;
+                _gaveWay = false;
+                var options = Options(cfg, plugin, split ? 0 : deepLevel);
+                try
+                {
+                    // One of the "Heavy NAS jobs at once": a clicked job that waits goes first.
+                    ScanNow = $"waiting for a free slot ({n + 1} of {due.Count})";
+                    slot = await plugin.Slots.Enter(JobSlots.Scan, file.Token).ConfigureAwait(false);
+                    // A fix or re-check is working on this very file: it is left to that job.
+                    claimed = plugin.Claims.TryClaim(item.Path, () => { try { file.Cancel(); } catch (ObjectDisposedException) { } });
+                    if (!claimed) continue;
+                    ScanNow = $"{n + 1} of {due.Count}: {item.Path}";
+                    Hold();
                     state.Results.TryGetValue(item.Path, out var previous);
-                    if (DeepOnlyDue(previous, item.Path, cfg))
+                    Let();
+                    if (!split && DeepOnlyDue(previous, item.Path, cfg))
                     {
                         // Checked before and unchanged: only the deep check it hasn't had yet. Nothing else is read again.
                         var tailListed = previous.Issues.Any(i => i.Kind == Kinds.AudioTailSilent || i.Kind == Kinds.AudioTailSound);
                         var deep = await checker.DeepOnly(item.Path, tailListed, options, file.Token).ConfigureAwait(false);
-                        if (deep == null)
-                        {
-                            log.Warn($"Deep check skipped for now, the file can't be opened: {item.Path}");
-                            summary.Unreachable++;
-                        }
-                        else
-                        {
-                            var had = new HashSet<string>(previous.Issues.Select(i => i.Kind));
-                            previous.Issues.RemoveAll(i => DeepCheck.IsDeepKind(i.Kind));
-                            previous.Issues.AddRange(deep);
-                            previous.Deep = DeepCheck.Name(options.DeepLevel);
-                            summary.Checked++;
-                            if (deep.Count > 0)
-                            {
-                                summary.WithProblems++;
-                                log.Info($"{item.Path}: " + string.Join("; ", deep.Select(i => $"{Kinds.Title(i.Kind)} ({i.Detail})")));
-                                var freshDeep = deep.Where(i => !had.Contains(i.Kind) && !state.IsIgnored(item.Path, i.Kind)).ToList();
-                                if (freshDeep.Count > 0) newlyFound.Add((item.Path, RunNotice.What(freshDeep)));
-                            }
-                        }
+                        Hold();
+                        ApplyDeep(state, item.Path, deep, options.DeepLevel, summary, newlyFound, log);
+                        Let();
                         progress.Report(100.0 * (n + 1) / due.Count);
-                        if (DateTime.UtcNow - lastSave > TimeSpan.FromMinutes(2))
-                        {
-                            Save(plugin, state);
-                            lastSave = DateTime.UtcNow;
-                        }
+                        SaveNow();
                         continue;
                     }
                     if (cfg.KeepChecksums && Unchanged(item.Path, previous))
@@ -338,8 +390,10 @@ namespace Emby.MediaHealth.ScheduledTasks
                         if (r == null)
                         {
                             // (A deep check it still lacks comes at the next run, by itself.)
+                            Hold();
                             previous.CheckedUtc = DateTime.UtcNow;
                             summary.Checked++;
+                            Let();
                             progress.Report(100.0 * (n + 1) / due.Count);
                             continue;
                         }
@@ -353,18 +407,23 @@ namespace Emby.MediaHealth.ScheduledTasks
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
+                    if (held) Let();
                     summary.Stopped = true;
                     summary.StopReason = "stopped";
                     break;
                 }
                 catch (OperationCanceledException) when (file.IsCancellationRequested)
                 {
-                    // Given up for a fix: this file is read again after it.
-                    n--;
+                    if (held) Let();
+                    // Given up. For the slot (one job at a time): this file is read again after the clicked job.
+                    // For the file itself: a fix or re-check has it now, and it is left to that job.
+                    if (_gaveWay) n--;
                     continue;
                 }
                 catch (Exception ex)
                 {
+                    // (An error while the list was held: let go of it, or every other job would wait for ever.)
+                    if (held) Let();
                     log.Warn($"Could not check {item.Path}: {ex.Message}");
                     continue;
                 }
@@ -386,12 +445,15 @@ namespace Emby.MediaHealth.ScheduledTasks
                 r.ItemId = item.Id.ToString("N");
                 // Emby knows it is 3D (from the file name or the metadata editor): its odd shape is as it should be.
                 if (Is3DInEmby(item)) r.Issues.RemoveAll(i => i.Kind == Kinds.Looks3D || i.Kind == Kinds.DarOdd);
+                Hold();
                 // A copy or a moved file: the same name and size as a file on record, but other contents.
                 var copy = cfg.KeepChecksums ? CopyCheck.Judge(item.Path, r, state.Results, state.Departed) : null;
+                state.Results.TryGetValue(item.Path, out var hadBefore);
+                var issuesBefore = hadBefore?.Issues?.ToList();
+                Let();
                 if (copy != null) r.Issues.Insert(0, copy);
                 var fromEmby = FromEmby(item, showOf);
-                state.Results.TryGetValue(item.Path, out var hadBefore);
-                await Suggest(item, fromEmby, hadBefore?.Issues, suggested, ct).ConfigureAwait(false);
+                await Suggest(item, fromEmby, issuesBefore, suggested, ct).ConfigureAwait(false);
                 r.Issues.AddRange(fromEmby);
                 if (item is Episode)
                 {
@@ -402,6 +464,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                         if (show != null) r.Issues.Add(show);
                     }
                 }
+                Hold();
                 state.Results.TryGetValue(item.Path, out var before);
                 var fresh = RunNotice.NewFindings(r, before, kind => state.IsIgnored(item.Path, kind));
                 state.Results[item.Path] = r;
@@ -411,17 +474,23 @@ namespace Emby.MediaHealth.ScheduledTasks
                     summary.WithProblems++;
                     log.Info($"{item.Path}: " + string.Join("; ", r.Issues.Select(i => $"{Kinds.Title(i.Kind)} ({i.Detail})")));
                 }
-
                 var fixNow = auto & FixRunner.For(r.Issues.Where(i => !state.IsIgnored(item.Path, i.Kind)));
+                Let();
+                // Its deep check comes in the deep queue, once the scan has let go of the file.
+                if (split && r.Stamp != null && DeepCheck.Wanted(cfg.DeepCheck, r.Deep)) { _scannedNow[item.Path] = true; deepQueue.Enqueue(item); }
+
                 if (fixNow != FixWhat.None)
                 {
                     string why;
-                    // Shown on the page, and an update's restart waits for it: a fix is never cut short.
-                    FixMediaTask.Now = $"Fixing during the check: {item.Path}";
+                    var rewriting = false;
                     try
                     {
-                        try { why = await fixer.Fix(item.Path, state, s => Save(plugin, s), plugin.Backups, cfg.BackupFolder, TimeSpan.FromMinutes(3), ct, fixNow).ConfigureAwait(false); }
-                        finally { FixMediaTask.Now = null; }
+                        // One rewrite at a time, also beside the fix queue.
+                        await plugin.RewriteGate.WaitAsync(ct).ConfigureAwait(false);
+                        rewriting = true;
+                        // Shown on the page, and an update's restart waits for it: a fix is never cut short.
+                        FixMediaTask.Now = $"Fixing during the check: {item.Path}";
+                        why = await fixer.Fix(item.Path, state, s => Save(plugin, s), plugin.Backups, cfg.BackupFolder, TimeSpan.FromMinutes(3), ct, fixNow).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested)
                     {
@@ -434,28 +503,55 @@ namespace Emby.MediaHealth.ScheduledTasks
                         // One file's fix going wrong (the share dropped out) must not end the run for the rest.
                         why = ex.Message;
                     }
+                    finally
+                    {
+                        if (rewriting)
+                        {
+                            FixMediaTask.Now = null;
+                            plugin.RewriteGate.Release();
+                        }
+                    }
                     if (why == null) summary.Fixed++;
                     else { summary.FixFailed++; notFixed.Add((item.Path, why)); log.Warn($"Not fixed {item.Path}: {why}"); }
                     // What the fix put right is no longer a problem to tell anyone about.
+                    Hold();
                     if (state.Results.TryGetValue(item.Path, out var after)) fresh = fresh.Where(f => after.Issues.Any(i => i.Kind == f.Kind)).ToList();
+                    Let();
                 }
                 if (fresh.Count > 0) newlyFound.Add((item.Path, RunNotice.What(fresh)));
 
                 progress.Report(100.0 * (n + 1) / due.Count);
-                if (DateTime.UtcNow - lastSave > TimeSpan.FromMinutes(2))
+                SaveNow();
+                }
+                finally
                 {
-                    Save(plugin, state);
-                    lastSave = DateTime.UtcNow;
+                    if (claimed) plugin.Claims.Release(item.Path);
+                    slot?.Dispose();
                 }
             }
 
-            plugin.WorkQueued = null;
-            if (!ct.IsCancellationRequested) await DoQueued(plugin, state, renames, log, ct).ConfigureAwait(false);
+            ScanNow = null;
+            Left = null;
+            scanDone = true;
+            // The deep check queue works through what is left for it (it stops with the run when the run is stopped).
+            try { await deepTask.ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { log.Warn($"The deep check queue went wrong: {ex.Message}"); }
+            if (ct.IsCancellationRequested && !summary.Stopped) { summary.Stopped = true; summary.StopReason = "stopped"; }
+            newlyFound.AddRange(deepFound);
+            // One line per file in the notification, also when the scan and the deep check both found something.
+            var perFile = newlyFound.GroupBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
+                .Select(g => (g.Key, string.Join(", ", g.Select(f => f.What).Distinct()))).ToList();
+            newlyFound.Clear();
+            newlyFound.AddRange(perFile);
+            plugin.Slots.MustWait = null;
 
-            summary.Left = items.Count(i => renames.All(done => done.Map(i.Path) == i.Path) && IsDue(state, i.Path, cfg));
+            Hold();
+            summary.Left = items.Count(i => !plugin.WasRenamed(i.Path) && (state.Results.ContainsKey(i.Path) || System.IO.File.Exists(i.Path)) && IsDue(state, i.Path, cfg));
             summary.FinishedUtc = DateTime.UtcNow;
             state.LastRun = summary;
             Save(plugin, state);
+            Let();
             Left = null;
             LastResult = $"{(summary.Stopped ? "Stopped" : "Finished")} {DateTime.Now:d MMM HH:mm}: checked {summary.Checked}, {summary.WithProblems} with problems"
                          + (summary.Fixed + summary.FixFailed > 0 ? $", fixed {summary.Fixed}, not fixed {summary.FixFailed}" : "")
@@ -467,6 +563,111 @@ namespace Emby.MediaHealth.ScheduledTasks
             {
                 var (title, text) = RunNotice.Build(newlyFound, notFixed, log.FileName);
                 RunNotice.Send(_notifications, log, title, text);
+            }
+            }
+            finally
+            {
+                if (held) System.Threading.Monitor.Exit(gate);
+            }
+        }
+
+        /// <summary>Puts a deep check's result on the file's record. Called with the list of results held.</summary>
+        // Files the scan read in this run before handing them to the deep check queue.
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _scannedNow = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        private static void ApplyDeep(HealthState state, string path, List<Issue> deep, int level, RunSummary summary, List<(string Path, string What)> found, ILogger log, bool scannedNow = false)
+        {
+            if (deep == null)
+            {
+                log.Warn($"Deep check skipped for now, the file can't be opened: {path}");
+                summary.Unreachable++;
+                return;
+            }
+            if (!state.Results.TryGetValue(path, out var record)) return;
+            var had = new HashSet<string>(record.Issues.Select(i => i.Kind));
+            record.Issues.RemoveAll(i => DeepCheck.IsDeepKind(i.Kind));
+            var hadOthers = record.Issues.Count > 0;
+            record.Issues.AddRange(deep);
+            record.Deep = DeepCheck.Name(level);
+            // A file the scan read in this same run is counted there already.
+            if (!scannedNow) summary.Checked++;
+            if (deep.Count == 0) return;
+            if (!scannedNow || !hadOthers) summary.WithProblems++;
+            log.Info($"{path}: " + string.Join("; ", deep.Select(i => $"{Kinds.Title(i.Kind)} ({i.Detail})")));
+            var freshDeep = deep.Where(i => !had.Contains(i.Kind) && !state.IsIgnored(path, i.Kind)).ToList();
+            if (freshDeep.Count > 0) found.Add((path, RunNotice.What(freshDeep)));
+        }
+
+        /// <summary>
+        /// The deep check queue: files the scan is done with (or that only lack their deep check) get it here, beside
+        /// the scan, each for a slot of "Heavy NAS jobs at once". It ends when the scan has ended and the queue is empty.
+        /// </summary>
+        private async Task DeepQueue(Plugin plugin, PluginConfiguration cfg, HealthState state, Checker checker,
+            System.Collections.Concurrent.ConcurrentQueue<BaseItem> queue, Func<bool> scanDone, RunSummary summary,
+            List<(string Path, string What)> found, Stopwatch started, ILogger log, Action saveNow, CancellationToken ct)
+        {
+            var level = DeepCheck.Level(cfg.DeepCheck);
+            var done = 0;
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    DeepWaiting = queue.Count;
+                    if (!queue.TryDequeue(out var item))
+                    {
+                        if (scanDone()) break;
+                        DeepNow = null;
+                        await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+                        continue;
+                    }
+                    if (cfg.MaxMinutesPerRun > 0 && started.Elapsed > TimeSpan.FromMinutes(cfg.MaxMinutesPerRun)) break;
+                    if (cfg.PauseWhilePlaying && !await WaitWhilePlaying(plugin, log, ct).ConfigureAwait(false)) break;
+                    if (plugin.WasRenamed(item.Path)) continue;
+                    IDisposable slot = null;
+                    var claimed = false;
+                    var file = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    try
+                    {
+                        DeepNow = $"waiting for a free slot ({queue.Count + 1} to go)";
+                        slot = await plugin.Slots.Enter(JobSlots.Deep, ct).ConfigureAwait(false);
+                        claimed = plugin.Claims.TryClaim(item.Path, () => { try { file.Cancel(); } catch (ObjectDisposedException) { } });
+                        // A fix or re-check has the file: its deep check comes at the next run.
+                        if (!claimed) continue;
+                        bool wanted, tailListed = false;
+                        lock (plugin.StateGate)
+                        {
+                            wanted = state.Results.TryGetValue(item.Path, out var record) && DeepOnlyDue(record, item.Path, cfg);
+                            if (wanted) tailListed = record.Issues.Any(i => i.Kind == Kinds.AudioTailSilent || i.Kind == Kinds.AudioTailSound);
+                        }
+                        if (!wanted) continue;
+                        DeepNow = $"{done + 1} done, {queue.Count} to go: {item.Path}";
+                        var deep = await checker.DeepOnly(item.Path, tailListed, Options(cfg, plugin, level), file.Token).ConfigureAwait(false);
+                        lock (plugin.StateGate) ApplyDeep(state, item.Path, deep, level, summary, found, log, _scannedNow.ContainsKey(item.Path));
+                        done++;
+                        saveNow();
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                    catch (OperationCanceledException)
+                    {
+                        // Given up for a fix or re-check of this file: its deep check comes at the next run.
+                    }
+                    catch (Exception ex)
+                    {
+                        log.Warn($"Deep check of {item.Path} went wrong: {ex.Message}");
+                    }
+                    finally
+                    {
+                        if (claimed) plugin.Claims.Release(item.Path);
+                        slot?.Dispose();
+                        file.Dispose();
+                    }
+                }
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                DeepNow = null;
+                DeepWaiting = 0;
             }
         }
 
@@ -618,7 +819,6 @@ namespace Emby.MediaHealth.ScheduledTasks
             var noted = false;
             while (_sessions.Sessions.Any(s => s.NowPlayingItem != null))
             {
-                if (plugin.HasQueuedWork) return true;
                 if (!noted) { log.Info("Waiting: something is playing"); noted = true; }
                 try { await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return false; }

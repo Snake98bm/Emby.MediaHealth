@@ -39,7 +39,27 @@ namespace Emby.MediaHealth
         {
             _library.ItemAdded += OnAdded;
             ResumeAfterUpdate();
+            ResumeQueues();
         }
+
+        // Fixes and re-checks that were waiting or in hand when Emby stopped: taken up again two minutes after it is back.
+        private void ResumeQueues()
+        {
+            try
+            {
+                var back = Plugin.Instance?.RestoreQueue() ?? 0;
+                if (back == 0) return;
+                _log.Info("MediaHealth: {0} fixes or re-checks were waiting when Emby stopped; they start again in two minutes", back);
+                _resumeQueues = new Timer(_ =>
+                {
+                    try { _tasks.QueueScheduledTask<FixMediaTask>(); }
+                    catch (Exception ex) { _log.Warn("MediaHealth: could not start the waiting fixes again: " + ex.Message); }
+                }, null, TimeSpan.FromMinutes(2), Timeout.InfiniteTimeSpan);
+            }
+            catch (Exception) { }
+        }
+
+        private Timer _resumeQueues;
 
         // An update's restart cut a running check off: it is started again two minutes after Emby is back.
         private void ResumeAfterUpdate()

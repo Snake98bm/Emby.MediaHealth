@@ -2,8 +2,8 @@ define(['loading'], function (loading) {
     'use strict';
 
     var pluginId = '27febe6d-0e83-4dcd-a564-2cecaf4780c2';
-    var bools = ['CheckMovies', 'CheckEpisodes', 'CheckNewFiles', 'PauseWhilePlaying', 'DecodeTests', 'AutoFixPixelShape', 'KeepChecksums', 'AutoTrimSilentTail', 'LimitFixSpeed', 'NotifyOnFindings', 'ShowInSidebar', 'AutoUpdate', 'RestartForUpdate', 'UpdateToBeta'];
-    var ints = ['MaxMinutesPerRun', 'MaxReadMBps', 'ZeroSampleStepMiB', 'RecheckDays', 'DeepCheckMaxMinutes', 'KeepBackupDays', 'KeepLogDays', 'SilentBelowDb'];
+    var bools = ['CheckMovies', 'CheckEpisodes', 'CheckNewFiles', 'RunSideBySide', 'PauseWhilePlaying', 'DecodeTests', 'AutoFixPixelShape', 'KeepChecksums', 'AutoTrimSilentTail', 'LimitFixSpeed', 'NotifyOnFindings', 'ShowInSidebar', 'AutoUpdate', 'RestartForUpdate', 'UpdateToBeta'];
+    var ints = ['HeavyJobsAtOnce', 'MaxMinutesPerRun', 'MaxReadMBps', 'ZeroSampleStepMiB', 'RecheckDays', 'DeepCheckMaxMinutes', 'KeepBackupDays', 'KeepLogDays', 'SilentBelowDb'];
     var texts = ['OnlyPathContains', 'SkipExtensions', 'BackupMode', 'BackupFolder', 'DeepCheck'];
 
     function api() { return globalThis.ApiClient || window.ApiClient; }
@@ -70,10 +70,29 @@ define(['loading'], function (loading) {
             if (r.FixStatus) status += ' Fixes: ' + r.FixStatus;
             if (r.Message) status = r.Message + ' ' + status;
             el('mhStatus').textContent = status;
+            // One line per queue that is working or has something waiting, each with its own "Next" list.
+            var queues = r.Queues || null, qbox = el('mhQueues');
+            if (queues && qbox.getAttribute('data-shown') !== JSON.stringify(queues)) {
+                qbox.setAttribute('data-shown', JSON.stringify(queues));
+                var tops = {};
+                Array.prototype.forEach.call(qbox.querySelectorAll('.mh-qnext'), function (x) { tops[x.getAttribute('data-q')] = x.scrollTop; });
+                qbox.textContent = '';
+                queues.forEach(function (q) {
+                    var parts = [h('div', {}, [h('b', { text: q.Name + ': ' }), q.Now || 'waiting for a free slot'])];
+                    if (q.NextCount) {
+                        var lines = (q.Next || []).map(function (w, i) { return h('div', { text: (i + 1) + '. ' + w }); });
+                        if (q.NextCount > lines.length) lines.push(h('div', { text: lines.length ? '… and ' + (q.NextCount - lines.length) + ' more' : q.NextCount + ' files waiting' }));
+                        if ((q.Next || []).length) lines.unshift(h('div', { style: 'font-weight:600', text: 'Next (' + q.NextCount + ' waiting):' }));
+                        parts.push(h('div', { class: 'mh-qnext', 'data-q': q.Name }, lines));
+                    }
+                    qbox.appendChild(h('div', { class: 'mh-queue' }, parts));
+                });
+                Array.prototype.forEach.call(qbox.querySelectorAll('.mh-qnext'), function (x) { if (tops[x.getAttribute('data-q')]) x.scrollTop = tops[x.getAttribute('data-q')]; });
+            }
             var now = el('mhFixNow');
-            now.style.display = r.FixNow ? '' : 'none';
+            now.style.display = r.FixNow && !queues ? '' : 'none';
             now.textContent = r.FixNow ? 'Now: ' + r.FixNow : '';
-            var next = el('mhFixNext'), waiting = r.FixNext || [];
+            var next = el('mhFixNext'), waiting = queues ? [] : (r.FixNext || []);
             next.style.display = waiting.length ? '' : 'none';
             if (next.getAttribute('data-shown') !== JSON.stringify(waiting)) {
                 next.setAttribute('data-shown', JSON.stringify(waiting));
@@ -573,6 +592,10 @@ define(['loading'], function (loading) {
         });
         el('mhRefresh').addEventListener('click', refresh);
         el('mhShowIgnored').addEventListener('change', refresh);
+        el('mhRecheckAll').addEventListener('click', function () {
+            if (!window.confirm('Read every file on the Problems list again? On a long list this takes hours. Stop ends it.')) return;
+            post('MediaHealth/Fix', { Paths: '', Kind: '', Action: 'recheckall' }).then(draw);
+        });
         el('mhUpdateCheck').addEventListener('click', function () { post('MediaHealth/Update', { Install: false }).then(drawUpdate); });
         el('mhUpdateInstall').addEventListener('click', function () { post('MediaHealth/Update', { Install: true }).then(drawUpdate); });
 

@@ -21,6 +21,84 @@ namespace Emby.MediaHealth
             State = new StateStore(appPaths.PluginConfigurationsPath, json);
             LogDirectory = appPaths.LogDirectoryPath;
             RunLog.KeepDays = () => Configuration.KeepLogDays;
+            Slots = new JobSlots(() => Configuration.RunSideBySide ? Math.Min(4, Math.Max(1, Configuration.HeavyJobsAtOnce)) : 1);
+        }
+
+        // ---- Job queues (0.6): the scan, the deep check, re-checks and fixes run beside each other
+
+        /// <summary>The setting "Heavy NAS jobs at once": every job takes a slot for the file it works on.</summary>
+        internal JobSlots Slots { get; }
+
+        /// <summary>The files being worked on right now, so two jobs never work on the same one.</summary>
+        internal PathClaims Claims { get; } = new PathClaims();
+
+        /// <summary>One rewrite of a video (pixel shape, trim) at a time, whichever queue asks for it.</summary>
+        internal System.Threading.SemaphoreSlim RewriteGate { get; } = new System.Threading.SemaphoreSlim(1, 1);
+
+        /// <summary>Whether the queues run beside each other (the Settings switch).</summary>
+        internal bool SideBySide => Configuration.RunSideBySide;
+
+        /// <summary>The read speed limit for one job: the setting is shared by the jobs running at the moment.</summary>
+        internal int ReadCapMBps()
+        {
+            var cap = Math.Max(0, Configuration.MaxReadMBps);
+            return cap == 0 ? 0 : Math.Max(1, cap / Math.Max(1, Slots.Running));
+        }
+
+        // The list of results while any job runs: one copy in memory that all of them work on, touched only under
+        // StateGate and saved to disk as they go. With no job running there is none, and the file on disk is the list.
+        private HealthState _live;
+        private int _liveUsers;
+
+        /// <summary>For a job that starts: the shared list of results. Give it back with <see cref="ReleaseState"/>.</summary>
+        internal HealthState AcquireState()
+        {
+            lock (StateGate)
+            {
+                if (_live == null) _live = State.Load();
+                _liveUsers++;
+                return _live;
+            }
+        }
+
+        /// <summary>Saves the list; the last job to end lets go of the copy in memory.</summary>
+        internal void ReleaseState()
+        {
+            lock (StateGate)
+            {
+                if (_live == null) return;
+                try { SaveState(_live); }
+                finally { if (--_liveUsers <= 0) { _live = null; _liveUsers = 0; } }
+            }
+        }
+
+        /// <summary>A short change to the list of results (a click on the page), saved at once.</summary>
+        internal void WithState(Action<HealthState> change)
+        {
+            var state = AcquireState();
+            try { lock (StateGate) change(state); }
+            finally { ReleaseState(); }
+        }
+
+        /// <summary>Set by the page's Stop button until the jobs it stopped have ended: their unstarted clicks are dropped.</summary>
+        internal static volatile bool StopAsked;
+
+        // Folders and files a rename fix moved since the running check started: it skips their old paths.
+        private readonly List<YearFixer.Renamed> _renames = new List<YearFixer.Renamed>();
+
+        internal void NoteRename(YearFixer.Renamed done)
+        {
+            lock (_renames) _renames.Add(done);
+        }
+
+        internal void ForgetRenames()
+        {
+            lock (_renames) _renames.Clear();
+        }
+
+        internal bool WasRenamed(string path)
+        {
+            lock (_renames) return _renames.Any(done => done.Map(path) != path);
         }
 
         private readonly IApplicationPaths _paths;
@@ -146,48 +224,121 @@ namespace Emby.MediaHealth
 
         /// <summary>
         /// Takes the waiting clicks that are quick and nothing else (delete, rename, re-match, .nfo), leaving the
-        /// slow ones in the queue. Nothing in the folder of <paramref name="busyPath"/> is taken: that file is being
+        /// slow ones in the queue. Nothing in the folder of a file being worked on is taken: that file is being
         /// rewritten or read right now.
         /// </summary>
-        internal Dictionary<string, FixWhat> TakeQuickFixes(string busyPath)
+        internal Dictionary<string, FixWhat> TakeQuickFixes(ICollection<string> busyFolders)
         {
-            var busyDir = busyPath == null ? null : SafeDir(busyPath);
             var taken = new Dictionary<string, FixWhat>(StringComparer.OrdinalIgnoreCase);
             lock (_fixLock)
             {
                 foreach (var f in _fixQueue.ToList())
                 {
                     if (!FixRunner.IsQuick(f.Value)) continue;
-                    if (busyDir != null && string.Equals(SafeDir(f.Key), busyDir, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (busyFolders != null && busyFolders.Contains(SafeDir(f.Key), StringComparer.OrdinalIgnoreCase)) continue;
                     taken[f.Key] = f.Value;
                     _fixQueue.Remove(f.Key);
                 }
+                if (taken.Count > 0) SaveQueue();
             }
             return taken;
         }
 
-        private static string SafeDir(string path)
-        {
-            try { return Path.GetDirectoryName(path) ?? path; } catch (Exception) { return path; }
-        }
+        private static string SafeDir(string path) => PathClaims.FolderOf(path);
 
         // What the Fix button asked for (path → which fix), taken by the fix task.
         private Dictionary<string, FixWhat> _fixQueue = new Dictionary<string, FixWhat>(StringComparer.OrdinalIgnoreCase);
         private readonly object _fixLock = new object();
 
-        /// <summary>
-        /// Set by a running check: called when a Fix or Restore click comes in, so the check can stop reading its file
-        /// and do the fix at once.
-        /// </summary>
-        internal volatile Action WorkQueued;
+        // Re-checks asked for all at once ("Check all listed files again"): they go behind single clicks.
+        private readonly HashSet<string> _bulk = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // When each waiting file was clicked, so the queues run in click order.
+        private readonly Dictionary<string, long> _clicked = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private long _clickSeq;
 
-        internal void QueueFixes(IEnumerable<KeyValuePair<string, FixWhat>> fixes)
+        private long ClickedAt(string path) => _clicked.TryGetValue(path, out var at) ? at : long.MaxValue;
+
+        internal void QueueFixes(IEnumerable<KeyValuePair<string, FixWhat>> fixes, bool bulk = false)
         {
             lock (_fixLock)
+            {
                 foreach (var f in fixes)
-                    _fixQueue[f.Key] = (_fixQueue.TryGetValue(f.Key, out var had) ? had : FixWhat.None) | f.Value;
-            try { WorkQueued?.Invoke(); } catch (Exception) { }
+                {
+                    var isNew = !_fixQueue.TryGetValue(f.Key, out var had);
+                    _fixQueue[f.Key] = (isNew ? FixWhat.None : had) | f.Value;
+                    if (isNew) _clicked[f.Key] = _clickSeq++;
+                    // A single click on a file that waits with the others moves it up.
+                    if (bulk && isNew) _bulk.Add(f.Key); else if (!bulk) _bulk.Remove(f.Key);
+                }
+                SaveQueue();
+            }
             try { ScheduledTasks.FixWork.StartQuick(this); } catch (Exception) { }
+        }
+
+        // Clicks taken by a queue and not finished yet: saved with the waiting ones, so a restart loses none.
+        private readonly Dictionary<string, FixWhat> _inHand = new Dictionary<string, FixWhat>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>The page's Stop: nothing that waits is started any more.</summary>
+        internal void DropQueued()
+        {
+            lock (_fixLock)
+            {
+                _fixQueue.Clear();
+                _bulk.Clear();
+                _clicked.Clear();
+                _inHand.Clear();
+                _restoreQueue = new List<string>();
+                SaveQueue();
+            }
+        }
+
+        /// <summary>A clicked job is finished (done or not done): it is no longer carried over a restart.</summary>
+        internal void FixDone(string path)
+        {
+            lock (_fixLock)
+            {
+                if (_inHand.Remove(path)) SaveQueue();
+            }
+        }
+
+        private string QueueFile => Path.Combine(_paths.PluginConfigurationsPath, "Emby.MediaHealth.queue.json");
+
+        /// <summary>The clicks a restart would otherwise lose. A delete is never carried over: it takes a fresh click.</summary>
+        public class SavedQueue
+        {
+            public DateTime SavedUtc { get; set; }
+            public List<string> Paths { get; set; } = new List<string>();
+            public List<int> What { get; set; } = new List<int>();
+        }
+
+        // Called under _fixLock.
+        private void SaveQueue()
+        {
+            try
+            {
+                var all = _fixQueue.Concat(_inHand).Where(f => !f.Value.HasFlag(FixWhat.Delete)).ToList();
+                if (all.Count == 0) { if (File.Exists(QueueFile)) File.Delete(QueueFile); return; }
+                _json.SerializeToFile(new SavedQueue { SavedUtc = DateTime.UtcNow, Paths = all.Select(f => f.Key).ToList(), What = all.Select(f => (int)f.Value).ToList() }, QueueFile);
+            }
+            catch (Exception) { }
+        }
+
+        /// <summary>After Emby started: puts back the clicks that were waiting or in hand when it stopped (a day old at most).</summary>
+        /// <returns>How many came back.</returns>
+        internal int RestoreQueue()
+        {
+            try
+            {
+                if (!File.Exists(QueueFile)) return 0;
+                var saved = _json.DeserializeFromFile<SavedQueue>(QueueFile);
+                File.Delete(QueueFile);
+                if (saved?.Paths == null || saved.What == null || DateTime.UtcNow - saved.SavedUtc > TimeSpan.FromDays(1)) return 0;
+                var back = saved.Paths.Zip(saved.What, (p, w) => new KeyValuePair<string, FixWhat>(p, (FixWhat)w))
+                    .Where(f => !string.IsNullOrEmpty(f.Key) && f.Value != FixWhat.None && !f.Value.HasFlag(FixWhat.Delete)).ToList();
+                if (back.Count > 0) QueueFixes(back);
+                return back.Count;
+            }
+            catch (Exception) { return 0; }
         }
 
         private int _newFilesOnly;
@@ -203,20 +354,40 @@ namespace Emby.MediaHealth
             get { lock (_fixLock) return _fixQueue.Count + _restoreQueue.Count > 0; }
         }
 
-        /// <summary>The clicks that wait for the work in hand to end, as lines for the page.</summary>
-        internal List<string> WaitingFixes()
+        /// <summary>Whether a click waits for this queue (re-checks, or everything else).</summary>
+        internal bool HasQueued(bool rechecks)
         {
-            lock (_fixLock) return _fixQueue.Select(f => ScheduledTasks.FixMediaTask.QueueLine(f.Key, f.Value)).ToList();
+            lock (_fixLock) return _fixQueue.Any(f => (f.Value == FixWhat.Recheck) == rechecks) || !rechecks && _restoreQueue.Count > 0;
         }
 
-        internal Dictionary<string, FixWhat> TakeFixes()
+        /// <summary>The clicks that wait for a queue's work in hand to end, as lines for the page.</summary>
+        internal List<string> WaitingFixes(bool rechecks)
         {
             lock (_fixLock)
+                return _fixQueue.Where(f => (f.Value == FixWhat.Recheck) == rechecks).OrderBy(f => _bulk.Contains(f.Key) ? 1 : 0).ThenBy(f => ClickedAt(f.Key))
+                    .Select(f => ScheduledTasks.FixMediaTask.QueueLine(f.Key, f.Value)).ToList();
+        }
+
+        /// <summary>Takes one queue's waiting clicks: the re-checks, or everything else.</summary>
+        internal Dictionary<string, FixWhat> TakeFixes(bool rechecks)
+        {
+            var taken = new Dictionary<string, FixWhat>(StringComparer.OrdinalIgnoreCase);
+            lock (_fixLock)
             {
-                var q = _fixQueue;
-                _fixQueue = new Dictionary<string, FixWhat>(StringComparer.OrdinalIgnoreCase);
-                return q;
+                var mine = _fixQueue.Where(f => (f.Value == FixWhat.Recheck) == rechecks).OrderBy(f => ClickedAt(f.Key)).ToList();
+                // Re-checks are taken one at a time, a single click before the files queued all at once, so a click
+                // never waits behind hundreds of files.
+                if (rechecks) mine = mine.OrderBy(f => _bulk.Contains(f.Key) ? 1 : 0).ThenBy(f => ClickedAt(f.Key)).Take(1).ToList();
+                foreach (var f in mine)
+                {
+                    taken[f.Key] = f.Value;
+                    _inHand[f.Key] = f.Value;
+                    _fixQueue.Remove(f.Key);
+                    _clicked.Remove(f.Key);
+                    _bulk.Remove(f.Key);
+                }
             }
+            return taken;
         }
 
         // ---- Updates from GitHub releases, as in SubRemover
@@ -258,7 +429,6 @@ namespace Emby.MediaHealth
         internal void QueueRestores(IEnumerable<string> backupPaths)
         {
             lock (_fixLock) _restoreQueue = _restoreQueue.Concat(backupPaths).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            try { WorkQueued?.Invoke(); } catch (Exception) { }
         }
 
         internal List<string> TakeRestores()
