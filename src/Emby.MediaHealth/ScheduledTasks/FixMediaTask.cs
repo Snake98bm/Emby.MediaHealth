@@ -67,7 +67,9 @@ namespace Emby.MediaHealth.ScheduledTasks
             try
             {
                 var state = plugin.State.Load();
-                await new FixWork(_ffmpeg, _json, _emby, _library, _providers, _files).RunQueued(plugin, state, cancellationToken, progress).ConfigureAwait(false);
+                // Again while something is queued: a fix that found its file replaced asks for a re-check of it.
+                while (await new FixWork(_ffmpeg, _json, _emby, _library, _providers, _files).RunQueued(plugin, state, cancellationToken, progress).ConfigureAwait(false)
+                       && !cancellationToken.IsCancellationRequested) { }
             }
             finally
             {
@@ -228,6 +230,15 @@ namespace Emby.MediaHealth.ScheduledTasks
                                 foreach (var nfo in removed) WriteNewNfo(path, nfo, log);
                                 plugin.SaveState(state);
                             }
+                            bool replaced;
+                            lock (plugin.StateGate) replaced = rewrite != FixWhat.None && Replaced(plugin, state, path, log);
+                            if (replaced)
+                            {
+                                plugin.SaveState(state);
+                                failed++;
+                                progress?.Report(100.0 * ++n / fixes.Count);
+                                continue;
+                            }
                             if (rewrite != FixWhat.None)
                                 why = await runner.Fix(path, state, s => { plugin.SaveState(s); return true; }, plugin.Backups,
                                     plugin.Configuration.BackupFolder, TimeSpan.FromMinutes(3), cancellationToken, rewrite).ConfigureAwait(false) ?? why;
@@ -273,8 +284,27 @@ namespace Emby.MediaHealth.ScheduledTasks
             return why;
         }
 
+        /// <summary>
+        /// Before a fix or delete: is this still the copy the finding was made on? When it was replaced or changed
+        /// since, nothing is done to it: the line on the page says so and the file is checked again.
+        /// </summary>
+        private bool Replaced(Plugin plugin, HealthState state, string path, ILogger log)
+        {
+            if (!state.Results.TryGetValue(path, out var r)) return false;
+            var why = FixRunner.ChangedSince(r.Stamp, path);
+            if (why == null) return false;
+            foreach (var i in r.Issues) i.Again = $"Not touched {DateTime.Now:d MMM HH:mm}: {why}.";
+            log.Warn($"Left alone {path}: {why}");
+            plugin.QueueFixes(new[] { new KeyValuePair<string, FixWhat>(path, FixWhat.Recheck) });
+            return true;
+        }
+
         private void DeleteFiles(Plugin plugin, HealthState state, List<string> deletes, ILogger log, ref int ok, ref int failed)
         {
+            var changed = deletes.Where(p => Replaced(plugin, state, p, log)).ToList();
+            failed += changed.Count;
+            deletes = deletes.Except(changed, StringComparer.OrdinalIgnoreCase).ToList();
+            if (deletes.Count == 0) { plugin.SaveState(state); return; }
             List<string> roots;
             try { roots = _library.GetVirtualFolders().SelectMany(f => f.Locations ?? new string[0]).Select(l => l.TrimEnd('\\', '/')).ToList(); }
             catch (Exception) { roots = null; }

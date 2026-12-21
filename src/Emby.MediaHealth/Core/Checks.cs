@@ -148,6 +148,41 @@ namespace Emby.MediaHealth.Core
         /// <summary>What the "Re-match" button under a wrong-match group does.</summary>
         public const string MatchNote = "For files where Emby matched the wrong title. Has Emby match the ticked files to the suggested title shown on their line (the same as Identify in Emby) and fetch its metadata and pictures again. No file is renamed or changed, apart from the .nfo Emby saves. Look the suggestion up first; Identify in Emby puts another match back.";
 
+        /// <summary>The broad kinds the Problems tab sorts its groups under, in the order shown.</summary>
+        public static readonly IReadOnlyList<(string Key, string Title)> Categories = new[]
+        {
+            ("access", "Can't access"),
+            ("damaged", "Won't play or damaged"),
+            ("labeled", "Labeled wrong"),
+            ("picture", "Picture and sound"),
+            ("quality", "Short or low quality"),
+            ("unfinished", "Not finished (not a sign of damage)"),
+        };
+
+        public static string Category(string kind)
+        {
+            switch (kind)
+            {
+                case Missing: return "access";
+                case Zeroed: case ContentsChanged: case CopyDiffers: case Unreadable: case ZeroByte: case NoVideo:
+                case DecodeStart: case TruncatedEnd: case DecodeErrors: case DeepErrors: case PictureEndsEarly: return "damaged";
+                case YearMismatch: case TitleMismatch: case NfoBroken: case ShowNfoBroken: case EpisodeMismatch: case EpisodeRenumbered:
+                case EpisodeUnnumbered: case SeasonFolderMismatch: case DuplicateEpisode: return "labeled";
+                case SarMismatch: case SarOdd: case DarOdd: case Looks3D: case AudioTailSilent: case AudioTailSound: return "picture";
+                case VeryShort: case LowBitrate: return "quality";
+                case TestTimeout: case DeepTimeout: return "unfinished";
+                default: return "damaged";
+            }
+        }
+
+        public static string CategoryTitle(string key) => Categories.FirstOrDefault(c => c.Key == key).Title ?? key;
+
+        public static int CategoryOrder(string key)
+        {
+            for (var i = 0; i < Categories.Count; i++) if (Categories[i].Key == key) return i;
+            return Categories.Count;
+        }
+
         public static int Order(string kind)
         {
             for (var i = 0; i < All.Count; i++) if (All[i].Kind == kind) return i;

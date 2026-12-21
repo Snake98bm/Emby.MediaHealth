@@ -105,6 +105,9 @@ namespace Emby.MediaHealth
         public string Name { get; set; }
         public string Folders { get; set; }
         public bool Ticked { get; set; }
+
+        /// <summary>"Movies", "TV shows"... as Emby has the library; empty for a mixed one.</summary>
+        public string Holds { get; set; }
     }
 
     [Route("/MediaHealth/CleanBackups", "GET", Summary = "How the look for backup files on no list is going", IsHidden = true)]
@@ -253,6 +256,9 @@ namespace Emby.MediaHealth
 
         /// <summary>.nfo findings: the full path of the file the finding is about.</summary>
         public string NfoPath { get; set; }
+
+        /// <summary>The other problems listed for the same file (their group titles); empty when this is the only one.</summary>
+        public List<string> Others { get; set; }
     }
 
     public class GroupDto
@@ -260,6 +266,10 @@ namespace Emby.MediaHealth
         public string Kind { get; set; }
         public string Title { get; set; }
         public string Fix { get; set; }
+
+        /// <summary>The broad kind the group is shown under: "damaged", "labeled"...</summary>
+        public string Category { get; set; }
+        public string CategoryTitle { get; set; }
 
         /// <summary>What the Fix button does for this kind; null when the plugin can't fix it.</summary>
         public string FixNote { get; set; }
@@ -409,9 +419,14 @@ namespace Emby.MediaHealth
         public object Get(GetLibraries request)
         {
             var chosen = (Plugin.Configuration.Libraries ?? new string[0]).Where(c => !string.IsNullOrWhiteSpace(c)).ToList();
-            return CheckMediaTask.LibraryList(_library).Select(l => new LibraryDto
+            return Libraries.InOrder(CheckMediaTask.LibraryList(_library), Plugin.Configuration.LibraryOrder).Select(l => new LibraryDto
             {
                 Id = l.Id, Name = l.Name, Folders = string.Join(", ", l.Locations ?? new string[0]),
+                Holds = string.Equals(l.Kind, "movies", StringComparison.OrdinalIgnoreCase) ? "Movies"
+                    : string.Equals(l.Kind, "tvshows", StringComparison.OrdinalIgnoreCase) ? "TV shows"
+                    : string.Equals(l.Kind, "homevideos", StringComparison.OrdinalIgnoreCase) ? "Home videos"
+                    : string.Equals(l.Kind, "musicvideos", StringComparison.OrdinalIgnoreCase) ? "Music videos"
+                    : string.IsNullOrEmpty(l.Kind) ? "Mixed" : "",
                 Ticked = chosen.Count == 0 || chosen.Any(c => string.Equals(c, l.Id, StringComparison.OrdinalIgnoreCase) || string.Equals(c, l.Name, StringComparison.OrdinalIgnoreCase))
             }).ToList();
         }
@@ -471,7 +486,7 @@ namespace Emby.MediaHealth
                 var again = paths.Where(p => state.Results.TryGetValue(p, out var r) && r.Issues.Any(i => i.Kind == request.Kind)).ToList();
                 if (again.Count == 0) return Build(false, "Nothing to check: none of those files are on the list. Click Refresh.");
                 Plugin.QueueFixes(again.Select(p => new KeyValuePair<string, FixWhat>(p, FixWhat.Recheck)));
-                _tasks.QueueIfNotRunning<FixMediaTask>();
+                _tasks.QueueScheduledTask<FixMediaTask>();
                 return Build(false, $"Checking {again.Count} file{(again.Count == 1 ? "" : "s")} again, started at {DateTime.Now:HH:mm}. A big file takes as long as it takes to read.");
             }
             var what = FixRunner.For(request.Kind ?? "");
@@ -484,7 +499,7 @@ namespace Emby.MediaHealth
             if (match) what = FixWhat.Match;
             if (known.Count == 0) return Build(false, "Nothing to fix: none of those files are on the list. Click Refresh.");
             Plugin.QueueFixes(known.Select(p => new KeyValuePair<string, FixWhat>(p, what)));
-            _tasks.QueueIfNotRunning<FixMediaTask>();
+            _tasks.QueueScheduledTask<FixMediaTask>();
             return Build(false, $"Fixing {known.Count} file{(known.Count == 1 ? "" : "s")}, started at {DateTime.Now:HH:mm}.");
         }
 
@@ -575,7 +590,7 @@ namespace Emby.MediaHealth
             var known = Lines(request.Backups).Where(b => state.Backups.Any(x => string.Equals(x.BackupPath, b, StringComparison.OrdinalIgnoreCase))).ToList();
             if (known.Count == 0) return Build(false, "Nothing to restore: none of those backups are on the list. Click Refresh.");
             Plugin.QueueRestores(known);
-            _tasks.QueueIfNotRunning<FixMediaTask>();
+            _tasks.QueueScheduledTask<FixMediaTask>();
             return Build(false, $"Restoring {known.Count} file{(known.Count == 1 ? "" : "s")}, started at {DateTime.Now:HH:mm}.");
         }
 
@@ -660,10 +675,12 @@ namespace Emby.MediaHealth
                 .Select(x => (x.Path, x.Result, x.Issue, Ignored: state.IsIgnored(x.Path, x.Issue.Kind)))
                 .Where(x => includeIgnored || !x.Ignored)
                 .GroupBy(x => x.Issue.Kind)
-                .OrderBy(g => Kinds.Order(g.Key))
+                .OrderBy(g => Kinds.CategoryOrder(Kinds.Category(g.Key))).ThenBy(g => Kinds.Order(g.Key))
                 .Select(g => new GroupDto
                 {
                     Kind = g.Key,
+                    Category = Kinds.Category(g.Key),
+                    CategoryTitle = Kinds.CategoryTitle(Kinds.Category(g.Key)),
                     Title = Kinds.Title(g.Key),
                     Fix = Kinds.Fix(g.Key),
                     FixNote = Kinds.FixNote(g.Key),
@@ -686,7 +703,9 @@ namespace Emby.MediaHealth
                         Suggest = x.Issue.SuggestIds != null && x.Issue.SuggestIds.Count > 0 ? MatchSuggestion.Describe(x.Issue.SuggestName, x.Issue.SuggestYear, x.Issue.SuggestIds) : null,
                         SuggestUrl = x.Issue.SuggestIds != null ? MatchSuggestion.Url(x.Issue.SuggestIds, x.Path != null && x.Result.Name != null && x.Result.ItemId != null && IsEpisodeName(x.Result.Name)) : null,
                         // No look at the share here (the page asks every 10 seconds): the name is in the finding.
-                        NfoPath = g.Key == Kinds.NfoBroken ? NfoPath(x.Path, x.Issue) : null
+                        NfoPath = g.Key == Kinds.NfoBroken ? NfoPath(x.Path, x.Issue) : null,
+                        Others = x.Result.Issues.Where(i => i.Kind != g.Key && !state.IsIgnored(x.Path, i.Kind)).Select(i => i.Kind).Distinct()
+                            .OrderBy(Kinds.Order).Select(k => Kinds.Title(k) + (Kinds.CanFix(k) ? " (has a fix)" : "")).ToList()
                     }).ToList()
                 }).ToList();
 

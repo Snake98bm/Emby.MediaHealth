@@ -77,6 +77,24 @@ namespace Emby.MediaHealth.Core
         public static bool IsQuick(FixWhat what) =>
             what != FixWhat.None && (what & ~(FixWhat.Nfo | FixWhat.Year | FixWhat.Title | FixWhat.Match | FixWhat.Episode | FixWhat.Delete)) == FixWhat.None;
 
+        /// <summary>
+        /// Whether the file is no longer the copy the finding was made on: its size or date differ from what the
+        /// check recorded, so someone put another copy in its place (or it was changed) after the check. A fix or a
+        /// delete must not touch that file on the strength of an old finding.
+        /// </summary>
+        /// <returns>null when it is the same file, or when there is nothing to compare; else what differs.</returns>
+        public static string ChangedSince(FileStamp recorded, string path)
+        {
+            if (recorded == null) return null;
+            FileStamp now;
+            try { now = FileStamp.Of(path); }
+            catch (Exception) { return null; }   // not there or not reachable: the fix itself says so
+            if (now.Matches(recorded)) return null;
+            return "the file was replaced or changed since it was checked ("
+                + (now.Size != recorded.Size ? $"it was {recorded.Size:N0} bytes, now {now.Size:N0}" : "same size, another date")
+                + "), so nothing was done to it and it is checked again instead";
+        }
+
         public static bool IsFixable(IEnumerable<Issue> issues) => For(issues) != FixWhat.None;
 
         /// <summary>Held whenever the list of results is touched: a quick fix of another file may run beside this one.</summary>

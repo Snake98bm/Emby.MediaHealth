@@ -137,6 +137,69 @@ public class LibraryAndRecheckTests
     }
 
     [Fact]
+    public void Libraries_are_checked_in_the_order_set_and_lists_without_files_are_left_off()
+    {
+        var movies = new LibraryInfo { Id = "1", Name = "Movies", Kind = "movies", Locations = new[] { @"\\nas\Emby\Movies", @"D:\temp movies" } };
+        var shows = new LibraryInfo { Id = "2", Name = "TV Shows", Kind = "tvshows", Locations = new[] { @"\\nas\Emby\Shows\" } };
+        var kids = new LibraryInfo { Id = "3", Name = "Kids", Kind = "movies", Locations = new[] { @"\\nas\Emby\Movies\Kids" } };
+        Assert.True(Libraries.HoldsFiles(movies));
+        Assert.False(Libraries.HoldsFiles(new LibraryInfo { Id = "8", Name = "Collections", Kind = "boxsets", Locations = new[] { @"C:\data\collections" } }));
+        Assert.False(Libraries.HoldsFiles(new LibraryInfo { Id = "9", Name = "Playlists", Kind = "playlists", Locations = new string[0] }));
+        Assert.False(Libraries.HoldsFiles(new LibraryInfo { Id = "7", Name = "Empty", Locations = new string[0] }));
+
+        var all = new[] { movies, shows, kids };
+        // No order set: by name. An order: as set, with a library added later after the others.
+        Assert.Equal(new[] { "Kids", "Movies", "TV Shows" }, Libraries.InOrder(all, null).Select(l => l.Name));
+        Assert.Equal(new[] { "TV Shows", "Movies", "Kids" }, Libraries.InOrder(all, new[] { "2", "1" }).Select(l => l.Name));
+
+        var place = Libraries.Ranker(all, new[] { "2", "1", "3" });
+        Assert.Equal(0, place(@"\\nas\Emby\Shows\Silo\S01E01.mkv"));
+        Assert.Equal(1, place(@"\\nas\Emby\Movies\Jaws (1975)\Jaws.mkv"));
+        Assert.Equal(1, place(@"D:\temp movies\a.mkv"));
+        // A library inside another one's folder: the deeper folder decides.
+        Assert.Equal(2, place(@"\\nas\Emby\Movies\Kids\Cars\Cars.mkv"));
+        Assert.Equal(int.MaxValue, place(@"E:\elsewhere\x.mkv"));
+    }
+
+    [Fact]
+    public void Every_kind_of_finding_has_its_place_on_the_Problems_tab()
+    {
+        foreach (var kind in Kinds.All)
+            Assert.Contains(Kinds.Categories, c => c.Key == Kinds.Category(kind.Kind));
+        Assert.Equal("access", Kinds.Category(Kinds.Missing));
+        Assert.Equal("damaged", Kinds.Category(Kinds.Unreadable));
+        Assert.Equal("labeled", Kinds.Category(Kinds.YearMismatch));
+        Assert.Equal("picture", Kinds.Category(Kinds.SarMismatch));
+        Assert.Equal("quality", Kinds.Category(Kinds.LowBitrate));
+        Assert.Equal("quality", Kinds.Category(Kinds.VeryShort));
+        Assert.True(Kinds.CategoryOrder("access") < Kinds.CategoryOrder("damaged"));
+        Assert.Equal("Labeled wrong", Kinds.CategoryTitle("labeled"));
+    }
+
+    [Fact]
+    public void A_file_replaced_since_its_check_is_not_fixed_or_deleted()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "mh-same-" + Guid.NewGuid().ToString("N") + ".mkv");
+        File.WriteAllBytes(path, new byte[1000]);
+        try
+        {
+            var seen = FileStamp.Of(path);
+            Assert.Null(FixRunner.ChangedSince(seen, path));
+            // Nothing on record to compare with (a finding from Emby's side only), or the file is gone: not this check's call.
+            Assert.Null(FixRunner.ChangedSince(null, path));
+            Assert.Null(FixRunner.ChangedSince(seen, path + ".gone"));
+            // A new copy with another size.
+            File.WriteAllBytes(path, new byte[2000]);
+            Assert.Contains("replaced or changed", FixRunner.ChangedSince(seen, path));
+            // A new copy of the same size with another date.
+            File.WriteAllBytes(path, new byte[1000]);
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-3));
+            Assert.Contains("another date", FixRunner.ChangedSince(seen, path));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void Check_again_is_never_part_of_a_fix()
     {
         Assert.Equal(FixWhat.None, FixWhat.All & FixWhat.Recheck);
