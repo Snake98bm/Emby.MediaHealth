@@ -134,7 +134,10 @@ namespace Emby.MediaHealth.ScheduledTasks
             var store = plugin.UpdateStore;
             var state = store.Load();
             state.RestartedFor = version.ToString();
+            // A check that is cut off by this restart is started again when Emby is back (NewFileWatcher).
+            state.ResumeCheck = CheckRunning();
             store.Save(state);
+            if (state.ResumeCheck) _log.Info("MediaHealth: the check is running; it is stopped by the restart and started again afterwards. What it has checked is kept");
             _log.Info("MediaHealth: restarting Emby to start using v{0}", version);
             Live = $"Restarting Emby to start using v{version}…";
             Waiting = $"v{version} installed, restarting Emby";
@@ -147,16 +150,20 @@ namespace Emby.MediaHealth.ScheduledTasks
             // Another plugin's update check (SubTools') may be waiting for a quiet moment itself: counted as a running
             // task, each would wait for the other and Emby would restart hours late.
             var (otherTasks, updateChecks) = RestartRules.Sort(_tasks.ScheduledTasks
-                .Where(w => w.State != TaskState.Idle && !(w.ScheduledTask is UpdateTask))
+                .Where(w => w.State != TaskState.Idle && !(w.ScheduledTask is UpdateTask) && !(w.ScheduledTask is CheckMediaTask) && !(w.ScheduledTask is FixMediaTask))
                 .Select(w => w.ScheduledTask?.Key));
             otherUpdateCheck = updateChecks;
-            if (TaskGate.IsBusy) return "another MediaHealth task is running";
+            var fixRunning = _tasks.ScheduledTasks.Any(w => w.ScheduledTask is FixMediaTask && w.State != TaskState.Idle);
+            var own = RestartRules.OwnWork(TaskGate.IsBusy, CheckRunning(), fixRunning, FixMediaTask.Now, Plugin.Instance?.HasQueuedWork ?? false);
+            if (own != null) return own;
             var playing = _sessions.Sessions.Count(s => s.NowPlayingItem != null);
             if (playing > 0) return playing == 1 ? "someone is watching" : playing + " people are watching";
             if (otherTasks) return "other scheduled tasks are running";
             if (IsRecording()) return "a Live TV recording is in progress";
             return null;
         }
+
+        private bool CheckRunning() => _tasks.ScheduledTasks.Any(w => w.ScheduledTask is CheckMediaTask && w.State != TaskState.Idle);
 
         // A restart would cut a Live TV recording short. If Live TV can't be asked, that's taken as recording.
         private bool IsRecording()

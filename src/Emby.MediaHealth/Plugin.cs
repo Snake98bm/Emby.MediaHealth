@@ -130,11 +130,45 @@ namespace Emby.MediaHealth
         /// <summary>Every save of the state goes through here, so waiting "Mark as fine" clicks are never lost.</summary>
         internal void SaveState(HealthState state)
         {
+            lock (StateGate)
             lock (_ignoreOps)
             {
                 ApplyIgnores(state, true);
                 State.Save(state);
             }
+        }
+
+        /// <summary>
+        /// Held by a fix whenever it touches the list of results it works on: a quick fix (delete, rename, re-match)
+        /// may be done on a thread of its own while a long fix of another file is running.
+        /// </summary>
+        internal readonly object StateGate = new object();
+
+        /// <summary>
+        /// Takes the waiting clicks that are quick and nothing else (delete, rename, re-match, .nfo), leaving the
+        /// slow ones in the queue. Nothing in the folder of <paramref name="busyPath"/> is taken: that file is being
+        /// rewritten or read right now.
+        /// </summary>
+        internal Dictionary<string, FixWhat> TakeQuickFixes(string busyPath)
+        {
+            var busyDir = busyPath == null ? null : SafeDir(busyPath);
+            var taken = new Dictionary<string, FixWhat>(StringComparer.OrdinalIgnoreCase);
+            lock (_fixLock)
+            {
+                foreach (var f in _fixQueue.ToList())
+                {
+                    if (!FixRunner.IsQuick(f.Value)) continue;
+                    if (busyDir != null && string.Equals(SafeDir(f.Key), busyDir, StringComparison.OrdinalIgnoreCase)) continue;
+                    taken[f.Key] = f.Value;
+                    _fixQueue.Remove(f.Key);
+                }
+            }
+            return taken;
+        }
+
+        private static string SafeDir(string path)
+        {
+            try { return Path.GetDirectoryName(path) ?? path; } catch (Exception) { return path; }
         }
 
         // What the Fix button asked for (path → which fix), taken by the fix task.
@@ -153,6 +187,7 @@ namespace Emby.MediaHealth
                 foreach (var f in fixes)
                     _fixQueue[f.Key] = (_fixQueue.TryGetValue(f.Key, out var had) ? had : FixWhat.None) | f.Value;
             try { WorkQueued?.Invoke(); } catch (Exception) { }
+            try { ScheduledTasks.FixWork.StartQuick(this); } catch (Exception) { }
         }
 
         private int _newFilesOnly;
@@ -166,6 +201,12 @@ namespace Emby.MediaHealth
         internal bool HasQueuedWork
         {
             get { lock (_fixLock) return _fixQueue.Count + _restoreQueue.Count > 0; }
+        }
+
+        /// <summary>The clicks that wait for the work in hand to end, as lines for the page.</summary>
+        internal List<string> WaitingFixes()
+        {
+            lock (_fixLock) return _fixQueue.Select(f => ScheduledTasks.FixMediaTask.QueueLine(f.Key, f.Value)).ToList();
         }
 
         internal Dictionary<string, FixWhat> TakeFixes()

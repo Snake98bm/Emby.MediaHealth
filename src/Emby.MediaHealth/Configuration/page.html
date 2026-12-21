@@ -15,6 +15,8 @@
         #mediaHealthPage .mh-btn.mh-primary { background: var(--mh-accent); border-color: var(--mh-accent); color: #fff; font-weight: 600; }
         #mediaHealthPage .mh-btn.mh-small { padding: .25em .6em; font-size: .88em; }
         #mediaHealthPage .mh-btn:disabled { opacity: .45; cursor: default; }
+        #mediaHealthPage .mh-fixnext { padding: .5em 1em; font-size: .9em; opacity: .85; max-height: 12em; overflow-y: auto; border-left: 3px solid var(--mh-line); margin-bottom: .6em; }
+        #mediaHealthPage .mh-fixnext div { word-break: break-all; }
         #mediaHealthPage .mh-rowbtns { display: flex; flex-direction: column; gap: .35em; width: 10.5em; margin-left: auto; }
         #mediaHealthPage .mh-rowbtns .mh-btn { justify-content: center; white-space: nowrap; }
         #mediaHealthPage .mh-btn.mh-danger { border-color: #c62828; color: #c62828; }
@@ -53,6 +55,7 @@
       <p class="mh-lead">Checks movie and TV files for damaged blocks, files that won't play at the start or end, a wrong pixel shape (the kind that squishes the picture on a Roku), and matches to a title from another year. Checks only read the files. Two things can be fixed with a backup, without re-encoding: a wrong pixel shape, and silent sound that runs on after the picture ends.</p>
       <div class="mh-status" id="mhStatus">Loading…</div>
       <div id="mhFixNow" class="mh-fixnow" style="display:none"></div>
+      <div id="mhFixNext" class="mh-fixnext" style="display:none"></div>
       <div class="mh-tabs" role="tablist">
         <button type="button" class="mh-tab" data-tab="problems" aria-selected="true">Problems</button>
         <button type="button" class="mh-tab" data-tab="settings" aria-selected="false">Settings</button>

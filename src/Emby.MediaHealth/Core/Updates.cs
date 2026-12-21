@@ -53,6 +53,9 @@ namespace Emby.MediaHealth.Core
         /// <summary>The release Emby was restarted for, so it's only restarted once for each.</summary>
         public string RestartedFor { get; set; }
 
+        /// <summary>The check was running when Emby was restarted for an update: it is started again once Emby is back.</summary>
+        public bool ResumeCheck { get; set; }
+
         /// <summary>Why the last check or install failed; null when it worked.</summary>
         public string Problem { get; set; }
     }
@@ -421,6 +424,20 @@ namespace Emby.MediaHealth.Core
         /// </summary>
         internal static bool IsUpdateCheck(string taskKey) =>
             !string.IsNullOrEmpty(taskKey) && taskKey.EndsWith("CheckForUpdates", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>The check's task key: a running check doesn't hold up a restart (it only reads, saves as it goes, and carries on).</summary>
+        internal const string CheckKey = "MediaHealthCheck";
+
+        /// <summary>
+        /// Why MediaHealth's own work holds up a restart, or null. A fix (also one done inside a running check), a
+        /// restore, a delete or a backup clean-up is never cut short. A check that is only reading is.
+        /// </summary>
+        internal static string OwnWork(bool gateHeld, bool checkRunning, bool fixRunning, string fixNow, bool clickWaiting)
+        {
+            if (fixRunning || fixNow != null || clickWaiting) return "a MediaHealth fix is running";
+            if (gateHeld && !checkRunning) return "another MediaHealth task is running";
+            return null;
+        }
 
         /// <param name="runningTaskKeys">The keys of the scheduled tasks running now, this plugin's own update check left out.</param>
         internal static (bool OtherTasks, bool OtherUpdateChecks) Sort(IEnumerable<string> runningTaskKeys)

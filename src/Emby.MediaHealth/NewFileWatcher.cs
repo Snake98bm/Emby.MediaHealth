@@ -35,12 +35,42 @@ namespace Emby.MediaHealth
             _log = logs.GetLogger("MediaHealth");
         }
 
-        public void Run() => _library.ItemAdded += OnAdded;
+        public void Run()
+        {
+            _library.ItemAdded += OnAdded;
+            ResumeAfterUpdate();
+        }
+
+        // An update's restart cut a running check off: it is started again two minutes after Emby is back.
+        private void ResumeAfterUpdate()
+        {
+            try
+            {
+                var store = Plugin.Instance?.UpdateStore;
+                var state = store?.Load();
+                if (state == null || !state.ResumeCheck) return;
+                state.ResumeCheck = false;
+                store.Save(state);
+                _resume = new Timer(_ =>
+                {
+                    try
+                    {
+                        _log.Info("MediaHealth: starting the check again after the update's restart");
+                        _tasks.QueueScheduledTask<CheckMediaTask>();
+                    }
+                    catch (Exception ex) { _log.Warn("MediaHealth: could not start the check again: " + ex.Message); }
+                }, null, TimeSpan.FromMinutes(2), Timeout.InfiniteTimeSpan);
+            }
+            catch (Exception) { }
+        }
+
+        private Timer _resume;
 
         public void Dispose()
         {
             _library.ItemAdded -= OnAdded;
             lock (_lock) { _timer?.Dispose(); _timer = null; }
+            _resume?.Dispose();
         }
 
         /// <summary>Whether an added item is one the check would read, by the settings.</summary>

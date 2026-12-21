@@ -51,7 +51,21 @@ define(['loading'], function (loading) {
         var scrolls = {};
         function el(id) { return view.querySelector('#' + id); }
 
+        // The box that scrolls the page: Emby's own scroller when it has one, else the window.
+        function scroller() {
+            for (var e = view; e && e !== document.body; e = e.parentElement) {
+                var o = window.getComputedStyle(e).overflowY;
+                if ((o === 'auto' || o === 'scroll') && e.scrollHeight > e.clientHeight + 1) return e;
+            }
+            return null;
+        }
+        function scrollBy(d) { var s = scroller(); if (s) s.scrollTop += d; else window.scrollBy(0, d); }
+        var lastGroups = null, lastBackups = null;
+
         function draw(r) {
+            // Where the list sits on screen now: after drawing it is put back there, so a line that appears above it
+            // (what is being fixed, the queue) doesn't push what you are reading down the page.
+            var listTop = el('mhGroups').getBoundingClientRect().top;
             var status = r.Status + ' ' + r.Checked + ' files checked so far, ' + r.WithProblems + ' with problems.';
             if (r.FixStatus) status += ' Fixes: ' + r.FixStatus;
             if (r.Message) status = r.Message + ' ' + status;
@@ -59,12 +73,29 @@ define(['loading'], function (loading) {
             var now = el('mhFixNow');
             now.style.display = r.FixNow ? '' : 'none';
             now.textContent = r.FixNow ? 'Now: ' + r.FixNow : '';
+            var next = el('mhFixNext'), waiting = r.FixNext || [];
+            next.style.display = waiting.length ? '' : 'none';
+            if (next.getAttribute('data-shown') !== JSON.stringify(waiting)) {
+                next.setAttribute('data-shown', JSON.stringify(waiting));
+                var top = next.scrollTop;
+                next.textContent = '';
+                if (waiting.length) {
+                    next.appendChild(h('div', { style: 'font-weight:600', text: 'Next (' + (r.FixNextCount || waiting.length) + ' waiting):' }));
+                    waiting.forEach(function (w, i) { next.appendChild(h('div', { text: (i + 1) + '. ' + w })); });
+                    if (r.FixNextCount > waiting.length) next.appendChild(h('div', { text: '… and ' + (r.FixNextCount - waiting.length) + ' more' }));
+                }
+                next.scrollTop = top;
+            }
             el('mhRun').disabled = r.Running;
             // Shown only while a check or a fix is running.
             el('mhStop').style.display = r.Running ? '' : 'none';
             el('mhStop').disabled = false;
-            drawGroups(r.Groups || []);
-            drawBackups(r.Backups || []);
+            // Drawn again only when something in it changed: a refresh with the same list leaves the page alone.
+            var groups = JSON.stringify(r.Groups || []), backups = JSON.stringify(r.Backups || []);
+            if (groups !== lastGroups) { lastGroups = groups; drawGroups(r.Groups || []); }
+            if (backups !== lastBackups) { lastBackups = backups; drawBackups(r.Backups || []); }
+            var moved = el('mhGroups').getBoundingClientRect().top - listTop;
+            if (moved && view.querySelector('[data-panel=problems]') && el('mhGroups').offsetParent) scrollBy(moved);
             clearTimeout(timer);
             if (r.Running) timer = setTimeout(refresh, 10000);
         }
@@ -85,7 +116,9 @@ define(['loading'], function (loading) {
                 var ticked = ticks[d.getAttribute('data-kind')] = {};
                 Array.prototype.forEach.call(d.querySelectorAll('input[data-path]:checked'), function (c) { ticked[c.getAttribute('data-path')] = true; });
             });
-            var scroll = window.pageYOffset;
+            var scroll = window.pageYOffset, own = scroller(), ownTop = own ? own.scrollTop : 0;
+            // The box keeps its height while it is empty, so the page doesn't shrink and jump to its end.
+            box.style.minHeight = box.offsetHeight + 'px';
             box.innerHTML = '';
             if (!groups.length) { box.appendChild(h('p', { text: 'No problems found.' })); return; }
             groups.forEach(function (g) {
@@ -232,6 +265,8 @@ define(['loading'], function (loading) {
                 // A long list scrolls in its own box, and stays where it was scrolled to when the page draws again.
                 if (scrolls[g.Kind]) listBox.scrollTop = scrolls[g.Kind];
             });
+            box.style.minHeight = '';
+            if (own && own.scrollTop !== ownTop) own.scrollTop = ownTop;
             if (window.pageYOffset !== scroll) window.scrollTo(0, scroll);
         }
 

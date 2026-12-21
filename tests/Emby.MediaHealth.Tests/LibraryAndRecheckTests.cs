@@ -112,6 +112,31 @@ public class LibraryAndRecheckTests
     }
 
     [Fact]
+    public void An_updates_restart_waits_for_a_fix_but_not_for_a_check_that_only_reads()
+    {
+        // The check holds the gate while it runs: no reason to wait.
+        Assert.Null(RestartRules.OwnWork(gateHeld: true, checkRunning: true, fixRunning: false, fixNow: null, clickWaiting: false));
+        Assert.Null(RestartRules.OwnWork(false, false, false, null, false));
+        // A fix inside the running check, a clicked fix waiting, the fix task, or another holder of the gate: wait.
+        Assert.NotNull(RestartRules.OwnWork(true, true, false, "Fixing during the check: a.mkv", false));
+        Assert.NotNull(RestartRules.OwnWork(true, true, false, null, true));
+        Assert.NotNull(RestartRules.OwnWork(true, false, true, null, false));
+        Assert.NotNull(RestartRules.OwnWork(true, false, false, null, false));
+        // The check itself is not "another scheduled task".
+        Assert.Equal(RestartRules.CheckKey, "MediaHealthCheck");
+    }
+
+    [Fact]
+    public void Only_fixes_that_take_a_moment_skip_the_queue()
+    {
+        foreach (var quick in new[] { FixWhat.Delete, FixWhat.Year, FixWhat.Title, FixWhat.Match, FixWhat.Nfo, FixWhat.Episode, FixWhat.Nfo | FixWhat.Year })
+            Assert.True(FixRunner.IsQuick(quick));
+        // Anything that copies or reads the whole video waits its turn, also when ticked together with a quick one.
+        foreach (var slow in new[] { FixWhat.None, FixWhat.PixelShape, FixWhat.SilentTail, FixWhat.Recheck, FixWhat.All, FixWhat.PixelShape | FixWhat.Year })
+            Assert.False(FixRunner.IsQuick(slow));
+    }
+
+    [Fact]
     public void Check_again_is_never_part_of_a_fix()
     {
         Assert.Equal(FixWhat.None, FixWhat.All & FixWhat.Recheck);

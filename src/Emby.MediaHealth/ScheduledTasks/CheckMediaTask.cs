@@ -413,9 +413,12 @@ namespace Emby.MediaHealth.ScheduledTasks
                 if (fixNow != FixWhat.None)
                 {
                     string why;
+                    // Shown on the page, and an update's restart waits for it: a fix is never cut short.
+                    FixMediaTask.Now = $"Fixing during the check: {item.Path}";
                     try
                     {
-                        why = await fixer.Fix(item.Path, state, s => Save(plugin, s), plugin.Backups, cfg.BackupFolder, TimeSpan.FromMinutes(3), ct, fixNow).ConfigureAwait(false);
+                        try { why = await fixer.Fix(item.Path, state, s => Save(plugin, s), plugin.Backups, cfg.BackupFolder, TimeSpan.FromMinutes(3), ct, fixNow).ConfigureAwait(false); }
+                        finally { FixMediaTask.Now = null; }
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested)
                     {
