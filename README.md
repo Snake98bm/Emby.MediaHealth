@@ -189,6 +189,8 @@ Two fixes that were refused by their own after-check (forum report):
 
 ## 0.6.1
 
+- **The status box is stacked**: what you just asked for, the check, the counts and the last fixes each have a line of their own.
+- **One click, one send.** After a Fix, Rename or Re-match click the ticks come off and the button greys out at once, so a second click can't send the same files again while the first is being answered.
 - **Clearer wording on the .nfo groups.** The button now reads "Replace the ticked .nfo files (videos are not touched)" and the text says it is the small .nfo text file that is removed, not the video.
 
 ## 0.6.0

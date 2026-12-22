@@ -66,10 +66,13 @@ define(['loading'], function (loading) {
             // Where the list sits on screen now: after drawing it is put back there, so a line that appears above it
             // (what is being fixed, the queue) doesn't push what you are reading down the page.
             var listTop = el('mhGroups').getBoundingClientRect().top;
-            var status = r.Status + ' ' + r.Checked + ' files checked so far, ' + r.WithProblems + ' with problems.';
-            if (r.FixStatus) status += ' Fixes: ' + r.FixStatus;
-            if (r.Message) status = r.Message + ' ' + status;
-            el('mhStatus').textContent = status;
+            // One thing per line: what you just asked for, the check, the counts, the last fixes.
+            var lines = [];
+            if (r.Message) lines.push(r.Message);
+            if (r.Status) lines.push('Check: ' + r.Status);
+            lines.push(r.Checked + ' files checked so far, ' + r.WithProblems + ' with problems.');
+            if (r.FixStatus) lines.push('Last fixes: ' + r.FixStatus);
+            el('mhStatus').textContent = lines.join('\n');
             // One line per queue that is working or has something waiting, each with its own "Next" list.
             var queues = r.Queues || null, qbox = el('mhQueues');
             if (queues && qbox.getAttribute('data-shown') !== JSON.stringify(queues)) {
@@ -242,11 +245,21 @@ define(['loading'], function (loading) {
                     var paths = Array.prototype.map.call(table.querySelectorAll('input[data-fix]:checked'), function (c) { return c.getAttribute('data-path'); });
                     if (!paths.length) return;
                     if (g.Confirm && !action && !window.confirm(g.Confirm + ' (' + paths.length + ')')) return;
+                    // One click, one send: the ticks come off and the buttons grey out at once, so a second click
+                    // while the server is still answering can't send the same files again.
+                    if (sending) return;
+                    sending = true;
+                    var button = action === 'match' ? matchButton : fixButton, label = button.textContent;
+                    Array.prototype.forEach.call(table.querySelectorAll('input[data-path]:checked'), function (c) { c.checked = false; });
+                    enable();
+                    button.textContent = 'Sent ' + paths.length + ' file' + (paths.length === 1 ? '' : 's') + '…';
+                    function done() { sending = false; button.textContent = label; enable(); }
                     post('MediaHealth/Fix', { Paths: paths.join('\n'), Kind: g.Kind, Action: action }).then(function (r) {
-                        Array.prototype.forEach.call(table.querySelectorAll('input[data-path]:checked'), function (c) { c.checked = false; });
+                        done();
                         draw(r);
-                    });
+                    }, done);
                 }
+                var sending = false;
                 var fixButton = h('button', { type: 'button', class: 'mh-btn mh-primary', text: g.FixLabel || 'Fix ticked files', onclick: function () { send(''); } });
                 var matchButton = g.MatchNote ? h('button', { type: 'button', class: 'mh-btn mh-primary', text: 'Re-match ticked files to the suggested match', onclick: function () { send('match'); } }) : null;
                 // Nothing ticked, nothing to press.
