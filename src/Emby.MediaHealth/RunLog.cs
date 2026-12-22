@@ -9,11 +9,26 @@ using MediaBrowser.Model.Logging;
 namespace Emby.MediaHealth
 {
     /// <summary>
-    /// Writes one run's full detail to its own file in Emby's log folder. Errors also go to the main Emby log,
+    /// Writes one run's full detail to its own file in MediaHealth's log folder. Errors also go to the main Emby log,
     /// everything else stays in the run file.
     /// </summary>
     public sealed class RunLog : ILogger, IDisposable
     {
+        /// <summary>MediaHealth's own log folder, next to its settings.</summary>
+        public const string FolderName = "MediaHealth-logs";
+
+        /// <summary>Takes the run logs of versions before 0.6.1 along from Emby's log folder, where Emby would delete them.</summary>
+        internal static void MoveFrom(string embyLogs, string own)
+        {
+            try
+            {
+                Directory.CreateDirectory(own);
+                foreach (var name in ListFiles(embyLogs))
+                    try { File.Move(Path.Combine(embyLogs, name), Path.Combine(own, name)); } catch (Exception) { }
+            }
+            catch (Exception) { }
+        }
+
         /// <summary>The newest this many run logs are always kept, however old.</summary>
         public const int KeepFiles = 30;
 

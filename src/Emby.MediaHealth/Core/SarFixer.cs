@@ -70,16 +70,15 @@ namespace Emby.MediaHealth.Core
         /// size like 1916x1036 an MP4 comes out a hair off square again (28801:28800); it is the second try, for an
         /// ffmpeg that otherwise keeps the old value in the container.
         /// </param>
-        public static IList<string> RemuxArgs(string input, string output, string codec, Ratio target, int width, int height, bool withAspect = true)
+        /// <param name="probe">The original's tracks, so each is kept as it is.</param>
+        public static IList<string> RemuxArgs(string input, string output, string codec, Ratio target, int width, int height, bool withAspect = true, Probe probe = null) =>
+            TrackCopy.Args(input, output, probe, OwnArgs(codec, target, width, height, withAspect));
+
+        private static IList<string> OwnArgs(string codec, Ratio target, int width, int height, bool withAspect)
         {
             var dar = new Ratio(width * target.Num, height * target.Den);
-            var args = new List<string>
-            {
-                "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", input, "-map", "0", "-c", "copy",
-                "-bsf:V:0", $"{codec}_metadata=sample_aspect_ratio={target.Num}/{target.Den}"
-            };
+            var args = new List<string> { "-bsf:V:0", $"{codec}_metadata=sample_aspect_ratio={target.Num}/{target.Den}" };
             if (withAspect) { args.Add("-aspect:V:0"); args.Add($"{dar.Num}:{dar.Den}"); }
-            args.AddRange(new[] { "-f", FfmpegArgs.MuxerFor(input), output });
             return args;
         }
 
@@ -112,20 +111,9 @@ namespace Emby.MediaHealth.Core
         {
             var video = before.MainVideo;
             var temp = path + Leftovers.TempSuffix;
-            BackupManager.TryDelete(temp);
-            var args = RemuxArgs(path, temp, video.codec_name, target, video.width, video.height, withAspect);
-            var cap = FfmpegArgs.ReadCap(new FileInfo(path).Length, before.Duration, MaxReadMBps?.Invoke() ?? 0);
-            var r = await Checker.WithTimeout(t => _ffmpeg.RunFfmpeg(FfmpegArgs.WithReadCap(args, cap), t), timeout, ct).ConfigureAwait(false);
-            if (r != null && !r.Success && cap.Count > 0 && FfmpegArgs.ReadCapRefused(r.StdErr))
-            {
-                BackupManager.TryDelete(temp);
-                r = await Checker.WithTimeout(t => _ffmpeg.RunFfmpeg(args, t), timeout, ct).ConfigureAwait(false);
-            }
-            if (r == null || !r.Success || !File.Exists(temp))
-            {
-                BackupManager.TryDelete(temp);
-                return (null, r == null ? "ffmpeg took too long" : "ffmpeg failed: " + Cut(r.StdErr), false);
-            }
+            var failed = await TrackCopy.Run(_ffmpeg, path, temp, before, OwnArgs(video.codec_name, target, video.width, video.height, withAspect),
+                MaxReadMBps?.Invoke() ?? 0, timeout, ct).ConfigureAwait(false);
+            if (failed != null) return (null, failed, false);
 
             var problem = await Verify(path, temp, before, target, timeout, ct).ConfigureAwait(false);
             if (problem != null)
@@ -140,10 +128,16 @@ namespace Emby.MediaHealth.Core
         {
             var after = await _checker.ProbeFile(temp, timeout, ct).ConfigureAwait(false);
             if (after == null) return "ffprobe can't read the fixed copy";
-            foreach (var type in new[] { "video", "audio", "subtitle", "attachment" })
-                if (after.Count(type) != before.Count(type)) return $"{type} track count changed ({before.Count(type)} -> {after.Count(type)})";
+            var tracks = TrackCopy.Compare(before, after, FfmpegArgs.MuxerFor(original));
+            if (tracks != null) return tracks;
             if (Math.Abs(after.Duration - before.Duration) > 5)
                 return string.Format(CultureInfo.InvariantCulture, "length changed ({0:F1}s -> {1:F1}s)", before.Duration, after.Duration);
+            // The length comes from the header; where the picture really ends shows a copy that was cut short.
+            var end = await _checker.VideoEnd(original, before, timeout, ct).ConfigureAwait(false);
+            var newEnd = await _checker.VideoEnd(temp, after, timeout, ct).ConfigureAwait(false);
+            if (end.HasValue && (newEnd == null || newEnd.Value - after.Start < end.Value - before.Start - 1))
+                return string.Format(CultureInfo.InvariantCulture, "its picture ends at {0:F1}s, earlier than the original's {1:F1}s",
+                    (newEnd ?? after.Start) - after.Start, end.Value - before.Start);
             long a = new FileInfo(original).Length, b = new FileInfo(temp).Length;
             if (b < a * 0.95) return $"the fixed copy is much smaller ({a} -> {b} bytes)";
             var v = after.MainVideo;
@@ -153,7 +147,5 @@ namespace Emby.MediaHealth.Core
             if (inside.HasValue && !inside.Value.Equals(target)) return $"the video's pixel shape is {inside.Value}, not {target}";
             return null;
         }
-
-        private static string Cut(string s) => s == null ? "" : s.Length > 300 ? s.Substring(0, 300) : s;
     }
 }

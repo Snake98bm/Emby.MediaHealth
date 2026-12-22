@@ -27,6 +27,11 @@ namespace Emby.MediaHealth.Core
             }
         }
 
+        /// <summary>Video, audio and subtitle tracks whose default mark is off: a copy keeps them that way (see <see cref="TrackCopy"/>).</summary>
+        public IEnumerable<int> NotDefault() =>
+            (streams ?? new List<ProbeStream>()).Where(s => (s.codec_type == "video" || s.codec_type == "audio" || s.codec_type == "subtitle") && !s.Is("default"))
+                .Select(s => s.index);
+
         public int Count(string type) => streams?.Count(s => s.codec_type == type) ?? 0;
 
         /// <summary>The file's first timestamp (usually 0).</summary>
@@ -45,6 +50,7 @@ namespace Emby.MediaHealth.Core
         public int index { get; set; }
         public string codec_type { get; set; }
         public string codec_name { get; set; }
+        public string codec_tag_string { get; set; }
         public int width { get; set; }
         public int height { get; set; }
         public string sample_aspect_ratio { get; set; }
@@ -52,6 +58,19 @@ namespace Emby.MediaHealth.Core
         public string start_time { get; set; }
         public Dictionary<string, int> disposition { get; set; }
         public Dictionary<string, string> tags { get; set; }
+        public List<ProbeSideData> side_data_list { get; set; }
+
+        /// <summary>Whether a disposition mark ("default", "attached_pic") is on.</summary>
+        public bool Is(string mark) => disposition != null && disposition.TryGetValue(mark, out var on) && on != 0;
+
+        /// <summary>A cover picture stored in the file (Matroska attachment, MP4 cover art), not a picture track.</summary>
+        public bool IsCover => codec_type == "video" && Is("attached_pic");
+
+        public bool HasSideData(string type) =>
+            side_data_list != null && side_data_list.Any(d => string.Equals(d?.side_data_type, type, StringComparison.OrdinalIgnoreCase));
+
+        public string Tag(string name) =>
+            tags?.Where(t => string.Equals(t.Key, name, StringComparison.OrdinalIgnoreCase)).Select(t => t.Value).FirstOrDefault();
 
         /// <summary>How long this track is: its own duration, or Matroska's DURATION tag; null when the file doesn't say.</summary>
         public double? Length
@@ -67,6 +86,11 @@ namespace Emby.MediaHealth.Core
         }
 
         public double Start => double.TryParse(start_time, NumberStyles.Float, CultureInfo.InvariantCulture, out var s) ? s : 0;
+    }
+
+    public class ProbeSideData
+    {
+        public string side_data_type { get; set; }
     }
 
     public class CheckOptions

@@ -327,6 +327,9 @@ namespace Emby.MediaHealth
         public int WithProblems { get; set; }
         public List<GroupDto> Groups { get; set; }
         public List<BackupDto> Backups { get; set; }
+
+        /// <summary>What is wrong with the backup folder setting (then nothing is fixed or deleted); null when it is fine.</summary>
+        public string BackupProblem { get; set; }
         public string Message { get; set; }
     }
 
@@ -545,7 +548,7 @@ namespace Emby.MediaHealth
             return Build(false, $"Fixing {known.Count} file{(known.Count == 1 ? "" : "s")}, started at {DateTime.Now:HH:mm}.");
         }
 
-        /// <summary>A run log for the Logs tab. Only names that are run logs in Emby's log folder are read, because the name comes from the browser.</summary>
+        /// <summary>A run log for the Logs tab. Only names that are run logs in MediaHealth's log folder are read, because the name comes from the browser.</summary>
         public object Get(GetLogView request)
         {
             var directory = Plugin.LogDirectory;
@@ -690,6 +693,10 @@ namespace Emby.MediaHealth
             return SarFixer.CannotFix(path, codec) == null;
         }
 
+        // A second copy whose every other copy is damaged is the good one.
+        private static bool OtherIsDamaged(HealthState state, Issue issue) =>
+            issue.Kind == Kinds.DuplicateEpisode && issue.Others != null && issue.Others.Count > 0 && issue.Others.All(o => MediaRemover.ListedDamaged(state, o));
+
         // "Show 01x02 Title", as CheckMediaTask.DisplayName writes an episode.
         private static bool IsEpisodeName(string name) => System.Text.RegularExpressions.Regex.IsMatch(name, @" \d{2,}x\d{2,}( |$)");
 
@@ -751,10 +758,11 @@ namespace Emby.MediaHealth
                         Path = x.Path,
                         Name = x.Result.Name,
                         ItemId = x.Result.ItemId,
-                        Detail = x.Issue.Detail + (x.Issue.Asked != null ? " " + x.Issue.Asked : "") + (x.Issue.Again != null ? " " + x.Issue.Again : ""),
+                        Detail = x.Issue.Detail + (x.Issue.Asked != null ? " " + x.Issue.Asked : "") + (x.Issue.Again != null ? " " + x.Issue.Again : "")
+                            + (OtherIsDamaged(state, x.Issue) ? " The other copy is on the damaged list, so this one can't be deleted here." : ""),
                         SizeGiB = Math.Round((x.Result.Stamp?.Size ?? x.Result.SizeHint) / 1073741824.0, 1),
                         Ignored = x.Ignored,
-                        CanFix = Kinds.CanFix(g.Key) && !state.IsRestored(x.Path) && Fixable(g.Key, x.Path, x.Result.Video),
+                        CanFix = Kinds.CanFix(g.Key) && !OtherIsDamaged(state, x.Issue) && Fixable(g.Key, x.Path, x.Result.Video),
                         Suggest = x.Issue.SuggestIds != null && x.Issue.SuggestIds.Count > 0 ? MatchSuggestion.Describe(x.Issue.SuggestName, x.Issue.SuggestYear, x.Issue.SuggestIds) : null,
                         SuggestUrl = x.Issue.SuggestIds != null ? MatchSuggestion.Url(x.Issue.SuggestIds, x.Path != null && x.Result.Name != null && x.Result.ItemId != null && IsEpisodeName(x.Result.Name)) : null,
                         // No look at the share here (the page asks every 10 seconds): the name is in the finding.
@@ -784,6 +792,7 @@ namespace Emby.MediaHealth
                     Created = b.CreatedUtc.ToLocalTime().ToString("d MMM yyyy HH:mm"),
                     Changes = string.Join("; ", b.Changes ?? new List<string>())
                 }).ToList(),
+                BackupProblem = BackupPaths.SettingProblem(Plugin.Backups, Plugin.Configuration.BackupFolder, CheckMediaTask.LibraryFolders(_library)),
                 Message = message
             };
         }

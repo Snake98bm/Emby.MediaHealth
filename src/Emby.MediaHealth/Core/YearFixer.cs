@@ -146,12 +146,13 @@ namespace Emby.MediaHealth.Core
         /// <summary>Everything on record under the old names follows the rename: results, "marked as fine", backups.</summary>
         public static void Remap(HealthState state, Renamed done, params string[] fixedKinds)
         {
-            foreach (var old in state.Results.Keys.ToList())
+            // All taken off first: in a shifted season the new name of one file is the old name of the next.
+            var moving = state.Results.Where(x => done.Map(x.Key) != x.Key).ToList();
+            foreach (var x in moving) state.Results.Remove(x.Key);
+            foreach (var x in moving)
             {
-                var now = done.Map(old);
-                if (now == old) continue;
-                var r = state.Results[old];
-                state.Results.Remove(old);
+                var now = done.Map(x.Key);
+                var r = x.Value;
                 r.Issues.RemoveAll(i => fixedKinds != null && fixedKinds.Length > 0 ? fixedKinds.Contains(i.Kind) : i.Kind == Kinds.YearMismatch || i.Kind == Kinds.TitleMismatch);
                 state.Results[now] = r;
             }
@@ -161,6 +162,7 @@ namespace Emby.MediaHealth.Core
                 return at < 0 ? key : done.Map(key.Substring(0, at)) + key.Substring(at);
             }).ToList();
             state.Restored = state.Restored.Select(done.Map).ToList();
+            state.RestoredFiles = state.RestoredFiles.ToDictionary(f => done.Map(f.Key), f => f.Value, StringComparer.OrdinalIgnoreCase);
             foreach (var b in state.Backups)
             {
                 b.OriginalPath = done.Map(b.OriginalPath);

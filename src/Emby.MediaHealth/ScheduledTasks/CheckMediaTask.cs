@@ -71,6 +71,8 @@ namespace Emby.MediaHealth.ScheduledTasks
         {
             var plugin = Plugin.Instance;
             var cfg = plugin.Configuration;
+            // Taken before anything can end this run early: left standing, it would shrink the next full check.
+            var newOnly = plugin.TakeNewFilesOnly();
             if (!TaskGate.TryEnter())
             {
                 LastResult = "Didn't run: " + TaskGate.BusyMessage + ".";
@@ -82,7 +84,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             {
                 plugin.ForgetRenames();
                 using (var log = new RunLog(plugin.LogDirectory, Plugin.RunLogPrefix, _emby))
-                    await Run(plugin, cfg, state, log, cancellationToken, progress).ConfigureAwait(false);
+                    await Run(plugin, cfg, state, log, newOnly, cancellationToken, progress).ConfigureAwait(false);
             }
             finally
             {
@@ -113,7 +115,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             Hold = () => cfg.PauseWhilePlaying && _sessions.Sessions.Any(s => s.NowPlayingItem != null)
         };
 
-        private async Task Run(Plugin plugin, PluginConfiguration cfg, HealthState state, RunLog log, CancellationToken ct, IProgress<double> progress)
+        private async Task Run(Plugin plugin, PluginConfiguration cfg, HealthState state, RunLog log, bool newOnly, CancellationToken ct, IProgress<double> progress)
         {
             var started = Stopwatch.StartNew();
             // Other jobs (a fix, a re-check, a quick delete) work on the same list while this runs: every look at it
@@ -122,24 +124,27 @@ namespace Emby.MediaHealth.ScheduledTasks
             var held = false;
             void Hold() { System.Threading.Monitor.Enter(gate); held = true; }
             void Let() { held = false; System.Threading.Monitor.Exit(gate); }
+            // The deep check queue runs beside the scan and must never outlive it, however the scan ends.
+            var scanDone = false;
+            var deepTask = Task.CompletedTask;
+            var deepStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             try
             {
+            plugin.RepairAfterCrash(state, line => log.Warn(line));
             Hold();
-            // (Not while a fix is rewriting a file this moment: the name on record is the one it is working on.)
-            if (state.InProgress != null && plugin.RewriteGate.CurrentCount > 0)
-            {
-                log.Info($"Cleaning up after a fix that was cut short: {state.InProgress}");
-                Leftovers.Clean(state.InProgress);
-                state.InProgress = null;
-            }
-            var cleaned = FixRunner.CleanOldBackups(state, cfg.KeepBackupDays, log, DateTime.UtcNow);
-            if (cleaned > 0) log.Info($"Deleted {cleaned} backups older than {cfg.KeepBackupDays} days");
-
             var again = state.ApplyRechecks();
             if (again > 0) log.Info($"{again} files listed as not playing at the start or as 3D are read again: this version tests recordings the right way");
 
-            var items = FindItems(cfg);
+            var items = FindItems(cfg, state);
             var inLibrary = new HashSet<string>(items.Select(i => i.Path), StringComparer.OrdinalIgnoreCase);
+            // Before anything is dropped or cleaned up: backups and "restored" marks follow a moved or renamed video.
+            try
+            {
+                foreach (var m in MovedVideos.Reconnect(state, inLibrary)) log.Info($"{m.Key} is now {m.Value}: its backup and marks follow it");
+            }
+            catch (Exception ex) { log.Warn($"Couldn't look for moved videos: {ex.Message}"); }
+            var cleaned = FixRunner.CleanOldBackups(state, cfg.KeepBackupDays, log, DateTime.UtcNow);
+            if (cleaned > 0) log.Info($"Deleted {cleaned} backups older than {cfg.KeepBackupDays} days");
             // Forget files Emby no longer lists (deleted or renamed), so the page shows only what is there.
             // A moved file's checksum is kept for a while, so the file can be compared with it at its new path.
             if (state.Departed == null) state.Departed = new List<DepartedFile>();
@@ -236,8 +241,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                 Let();
             }
 
-            // Started because Emby added files: only the ones never read; re-checks wait for the scheduled run.
-            var newOnly = plugin.TakeNewFilesOnly();
+            // newOnly: started because Emby added files, so only the ones never read; re-checks wait for the scheduled run.
             // With the queues side by side the deep check has a queue of its own: the scan reads a file without it,
             // and files that only lack their deep check go straight to that queue.
             var deepLevel = DeepCheck.Level(cfg.DeepCheck);
@@ -267,7 +271,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
             Func<int> cap = () => cfg.LimitFixSpeed ? plugin.ReadCapMBps() : 0;
             var fixer = new FixRunner(checker, new SarFixer(ffmpeg, checker) { MaxReadMBps = cap }, log, new TailTrimmer(ffmpeg, checker) { MaxReadMBps = cap })
-            { SilentBelowDb = cfg.SilentBelowDb, Unattended = true, Gate = gate };
+            { SilentBelowDb = cfg.SilentBelowDb, Unattended = true, Gate = gate, Other = plugin.OtherPlugins, LibraryFolders = () => LibraryFolders(_library) };
             var auto = (cfg.AutoFixPixelShape ? FixWhat.PixelShape : FixWhat.None) | (cfg.AutoTrimSilentTail ? FixWhat.SilentTail : FixWhat.None);
             var limiter = new ReadLimiter(() => (long)plugin.ReadCapMBps() * 1000 * 1000)
             {
@@ -307,10 +311,9 @@ namespace Emby.MediaHealth.ScheduledTasks
             };
 
             // The deep check queue, beside the scan.
-            var scanDone = false;
             var deepFound = new List<(string Path, string What)>();
-            var deepTask = split
-                ? Task.Run(() => DeepQueue(plugin, cfg, state, checker, deepQueue, () => scanDone, summary, deepFound, started, log, SaveNow, ct))
+            deepTask = split
+                ? Task.Run(() => DeepQueue(plugin, cfg, state, checker, deepQueue, () => scanDone, summary, deepFound, started, log, SaveNow, deepStop.Token))
                 : Task.CompletedTask;
 
             // For the estimate: sizes as Emby has them (no extra reads of the share).
@@ -568,6 +571,11 @@ namespace Emby.MediaHealth.ScheduledTasks
             finally
             {
                 if (held) System.Threading.Monitor.Exit(gate);
+                scanDone = true;
+                // Still going only when the scan ended on an error.
+                deepStop.Cancel();
+                try { await deepTask.ConfigureAwait(false); } catch (Exception) { }
+                deepStop.Dispose();
             }
         }
 
@@ -827,12 +835,22 @@ namespace Emby.MediaHealth.ScheduledTasks
             return true;
         }
 
-        private List<BaseItem> FindItems(PluginConfiguration cfg)
+        /// <summary>The folders of every library; empty when Emby can't list them.</summary>
+        internal static List<string> LibraryFolders(ILibraryManager library)
+        {
+            try { return library.GetVirtualFolders().SelectMany(f => f.Locations ?? new string[0]).ToList(); }
+            catch (Exception) { return new List<string>(); }
+        }
+
+        private List<BaseItem> FindItems(PluginConfiguration cfg, HealthState state)
         {
             var types = new List<string>();
             if (cfg.CheckMovies) types.Add("Movie");
             if (cfg.CheckEpisodes) types.Add("Episode");
             if (types.Count == 0) return new List<BaseItem>();
+            // Backups are no media, also when the backup folder lies in a library.
+            var backups = new HashSet<string>(state.Backups.Select(b => b.BackupPath ?? ""), StringComparer.OrdinalIgnoreCase);
+            var backupFolder = string.IsNullOrWhiteSpace(cfg.BackupFolder) ? null : Path.Combine(cfg.BackupFolder.Trim(), BackupPaths.PluginFolder);
             var roots = Libraries.Roots(LibraryList(_library), cfg.Libraries);
             return _library.GetItemList(new InternalItemsQuery
                 {
@@ -843,6 +861,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                 })
                 .Where(i => !i.IsShortcut && !string.IsNullOrEmpty(i.Path) && !i.Path.StartsWith("http", StringComparison.OrdinalIgnoreCase))
                 .Where(i => Libraries.Covers(roots, i.Path))
+                .Where(i => !backups.Contains(i.Path) && !BackupPaths.IsInside(i.Path, backupFolder))
                 .Where(i => !Libraries.SkippedType(cfg.SkipExtensions, i.Path))
                 .Where(i => string.IsNullOrWhiteSpace(cfg.OnlyPathContains) || i.Path.IndexOf(cfg.OnlyPathContains.Trim(), StringComparison.OrdinalIgnoreCase) >= 0)
                 .Where(i => !string.IsNullOrEmpty(Path.GetExtension(i.Path)))

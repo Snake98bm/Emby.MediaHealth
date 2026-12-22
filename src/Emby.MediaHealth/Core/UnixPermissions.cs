@@ -56,12 +56,27 @@ namespace Emby.MediaHealth.Core
             var chown = run("chown", (before ?? "--reference=" + FfmpegArgs.Quote(source)) + " " + FfmpegArgs.Quote(target));
             if (chown.ExitCode != 0)
             {
+                // Not root: the owner can't be given away, but the group alone often can (Emby is in the share's group).
+                var group = before != null && before.Contains(":") ? before.Substring(before.IndexOf(':') + 1) : null;
+                if (group != null) run("chgrp", group + " " + FfmpegArgs.Quote(target));
+                var now = Owner(target, run) ?? after;
                 var error = string.IsNullOrWhiteSpace(chown.Error) ? "chown exited with " + chown.ExitCode : chown.Error.Trim();
-                note = (note == null ? "" : note + "; ") +
-                       $"the file was updated, but it keeps owner/group {after ?? "?"} instead of the original's {before ?? "?"} ({error})";
+                if (now != null && before != null && GroupOf(now) != GroupOf(before))
+                    note = (note == null ? "" : note + "; ") + Warning +
+                           $"the file was updated, but its group is now {GroupOf(now)} instead of the original's {GroupOf(before)}, so other programs or share users may lose access ({error})";
+                else
+                    note = (note == null ? "" : note + "; ") +
+                           $"the file was updated, but it keeps owner/group {now ?? "?"} instead of the original's {before ?? "?"} ({error})";
             }
             return note;
         }
+
+        /// <summary>How a note starts that must be logged as a warning, not a debug line.</summary>
+        public const string Warning = "WARNING: ";
+
+        public static bool IsWarning(string note) => note != null && note.IndexOf(Warning, StringComparison.Ordinal) >= 0;
+
+        private static string GroupOf(string owner) => owner.Substring(owner.IndexOf(':') + 1);
 
         /// <summary>"1000:100" (user and group ids), or null when it can't be told (e.g. macOS's stat).</summary>
         private static string Owner(string path, Runner run)

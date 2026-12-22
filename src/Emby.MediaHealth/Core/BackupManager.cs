@@ -42,7 +42,9 @@ namespace Emby.MediaHealth.Core
         /// new one is made. Null makes a new backup; a file already at the backup's place then belongs to an earlier
         /// file of the same name and is set aside under another name, never taken for this file's original.
         /// </param>
-        public static ReplaceResult ReplaceVideo(string original, string replacement, BackupMode mode, string backupFolder, string keepBackup)
+        /// <param name="prepared">A finished copy of the original from <see cref="PrepareCopy"/>, for a new backup in a backup folder.</param>
+        public static ReplaceResult ReplaceVideo(string original, string replacement, BackupMode mode, string backupFolder, string keepBackup,
+            string prepared = null)
         {
             var backup = keepBackup ?? BackupPaths.For(original, mode, backupFolder);
             var newBackup = keepBackup == null && backup != null;
@@ -73,7 +75,7 @@ namespace Emby.MediaHealth.Core
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(backup));
                         copied = true;
-                        File.Copy(original, backup);
+                        if (prepared != null) File.Move(prepared, backup); else File.Copy(original, backup);
                     }
                     // Set aside, not deleted: it goes only once the new file is in its place.
                     TryDelete(aside);
@@ -85,6 +87,7 @@ namespace Emby.MediaHealth.Core
                 if (copied && File.Exists(original)) TryDelete(backup);
                 if (olderFrom != null && !File.Exists(olderFrom)) { try { File.Move(olderTo, olderFrom); } catch { } }
                 TryDelete(replacement);
+                TryDelete(prepared);
                 return new ReplaceResult { Message = "could not back up the original, it was left unchanged: " + ex.Message };
             }
 
@@ -153,7 +156,8 @@ namespace Emby.MediaHealth.Core
         /// another name (<see cref="ReplaceResult.OlderBackupTo"/>), so this file gets a backup of its own. It used to
         /// be deleted with no backup then.
         /// </remarks>
-        public static ReplaceResult Remove(string original, BackupMode mode, string backupFolder)
+        /// <param name="prepared">As for <see cref="ReplaceVideo"/>.</param>
+        public static ReplaceResult Remove(string original, BackupMode mode, string backupFolder, string prepared = null)
         {
             var backup = BackupPaths.For(original, mode, backupFolder);
             var newBackup = backup != null;
@@ -177,14 +181,15 @@ namespace Emby.MediaHealth.Core
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(backup));
                         copied = true;
-                        File.Copy(original, backup);
+                        if (prepared != null) File.Move(prepared, backup); else File.Copy(original, backup);
                     }
-                    File.Delete(original);
+                    Delete(original);
                 }
             }
             catch (Exception ex)
             {
                 if (copied && File.Exists(original)) TryDelete(backup);
+                TryDelete(prepared);
                 if (olderFrom != null && !File.Exists(olderFrom)) { try { File.Move(olderTo, olderFrom); olderFrom = olderTo = null; } catch { } }
                 return new ReplaceResult
                 {
@@ -202,29 +207,111 @@ namespace Emby.MediaHealth.Core
             };
         }
 
-        public static void Restore(BackupEntry entry)
+        /// <summary>In the name of a copy that is still being written into a backup folder.</summary>
+        public const string PartSuffix = ".mediahealth-part";
+
+        /// <summary>
+        /// Copies a file into a backup folder under a temporary name. A whole film takes minutes, so this is done before
+        /// the list of results is held; <see cref="ReplaceVideo"/> and <see cref="Remove"/> then only rename the copy.
+        /// </summary>
+        public static string PrepareCopy(string original, string backupFolder)
+        {
+            var backup = BackupPaths.For(original, BackupMode.BackupFolder, backupFolder);
+            Directory.CreateDirectory(Path.GetDirectoryName(backup));
+            var part = backup + PartSuffix;
+            try
+            {
+                TryDelete(part);
+                File.Copy(original, part, true);
+                return part;
+            }
+            catch
+            {
+                TryDelete(part);
+                throw;
+            }
+        }
+
+        private static bool IsSideBySide(BackupEntry entry) =>
+            string.Equals(Path.GetDirectoryName(entry.BackupPath), Path.GetDirectoryName(entry.OriginalPath), StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The slow half of a restore from another folder (maybe another drive): the backup is copied next to where the
+        /// original goes. Null when the backup lies there already and only needs renaming.
+        /// </summary>
+        public static string PrepareRestore(BackupEntry entry)
+        {
+            if (IsSideBySide(entry)) return null;
+            // The folder itself may be gone: a deleted film's folder goes with it.
+            Directory.CreateDirectory(Path.GetDirectoryName(entry.OriginalPath));
+            var temp = entry.OriginalPath + Leftovers.RestoreSuffix;
+            try
+            {
+                File.Copy(entry.BackupPath, temp, true);
+                return temp;
+            }
+            catch
+            {
+                TryDelete(temp);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Puts the backup back. The present file is moved aside first and deleted last, so a failure at any point leaves
+        /// it as it was.
+        /// </summary>
+        /// <param name="setAsideTo">
+        /// When the file there now isn't the one MediaHealth wrote (a newer copy): it is kept under this name.
+        /// </param>
+        /// <param name="prepared">What <see cref="PrepareRestore"/> gave, when it was called before.</param>
+        public static void Restore(BackupEntry entry, string setAsideTo = null, string prepared = null)
         {
             var original = entry.OriginalPath;
-            if (entry.BackupPath == original + BackupPaths.SideBySideSuffix)
+            var copy = prepared ?? PrepareRestore(entry);
+            var from = copy ?? entry.BackupPath;
+            var aside = setAsideTo ?? original + Leftovers.OldSuffix;
+            var movedAside = false;
+            try
             {
-                if (File.Exists(original)) File.Delete(original);
-                File.Move(entry.BackupPath, original);
-                return;
+                if (File.Exists(original))
+                {
+                    if (setAsideTo == null) TryDelete(aside);
+                    File.Move(original, aside);
+                    movedAside = true;
+                }
+                File.Move(from, original);
             }
+            catch
+            {
+                if (movedAside && !File.Exists(original)) { try { File.Move(aside, original); } catch { } }
+                TryDelete(copy);
+                throw;
+            }
+            if (movedAside && setAsideTo == null) TryDelete(aside);
+            // The original is back: a backup file that can't be deleted now is no failure (the clean-up finds it).
+            if (copy != null) TryDelete(entry.BackupPath);
+        }
 
-            // Backup is in another folder (maybe another drive): copy next to the original first so a failed copy never loses the current file.
-            // The folder itself may be gone: a deleted film's folder goes with it.
-            Directory.CreateDirectory(Path.GetDirectoryName(original));
-            var temp = original + Leftovers.RestoreSuffix;
-            File.Copy(entry.BackupPath, temp, true);
-            if (File.Exists(original)) File.Delete(original);
-            File.Move(temp, original);
-            File.Delete(entry.BackupPath);
+        /// <summary>Where a newer copy goes when a backup is put back over it: a name Emby doesn't read as a video.</summary>
+        public static string NewerCopyName(string original)
+        {
+            var aside = original + Leftovers.NewerSuffix;
+            for (var n = 2; File.Exists(aside); n++) aside = original + Leftovers.NewerSuffix + "-" + n;
+            return aside;
+        }
+
+        /// <summary>Deletes a file, also one marked read-only (Windows refuses those).</summary>
+        public static void Delete(string path)
+        {
+            if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
+                try { File.SetAttributes(path, File.GetAttributes(path) & ~FileAttributes.ReadOnly); } catch (Exception) { }
+            File.Delete(path);
         }
 
         public static void TryDelete(string path)
         {
-            try { if (path != null && File.Exists(path)) File.Delete(path); } catch { }
+            try { if (path != null && File.Exists(path)) Delete(path); } catch { }
         }
     }
 }

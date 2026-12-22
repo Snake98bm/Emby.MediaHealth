@@ -116,6 +116,9 @@ define(['loading'], function (loading) {
             var groups = JSON.stringify(r.Groups || []), backups = JSON.stringify(r.Backups || []);
             if (groups !== lastGroups) { lastGroups = groups; drawGroups(r.Groups || []); }
             if (backups !== lastBackups) { lastBackups = backups; drawBackups(r.Backups || []); }
+            var problem = el('mhBackupProblem');
+            problem.textContent = r.BackupProblem ? 'Nothing is fixed or deleted right now: ' + r.BackupProblem + '.' : '';
+            problem.style.display = r.BackupProblem ? '' : 'none';
             var moved = el('mhGroups').getBoundingClientRect().top - listTop;
             if (moved && view.querySelector('[data-panel=problems]') && el('mhGroups').offsetParent) scrollBy(moved);
             clearTimeout(timer);
@@ -526,6 +529,11 @@ define(['loading'], function (loading) {
                 bools.forEach(function (k) { c[k] = view.querySelector('[name=' + k + ']').checked; });
                 ints.forEach(function (k) { c[k] = parseInt(view.querySelector('[name=' + k + ']').value, 10) || 0; });
                 texts.forEach(function (k) { c[k] = view.querySelector('[name=' + k + ']').value; });
+                if (c.BackupMode === 'BackupFolder' && !/^(\/|\\\\|[a-z]:[\\\/])/i.test((c.BackupFolder || '').trim())) {
+                    loading.hide();
+                    view.querySelectorAll('.mhSavedNote').forEach(function (x) { x.textContent = 'Not saved: fill in the full path of the backup folder, like D:\\Backups or /mnt/backups.'; });
+                    return Promise.reject('nofolder');
+                }
                 if (librariesLoaded) {
                     var libs = chosenLibraries();
                     if (view.querySelectorAll('.mhLibrary').length && !view.querySelectorAll('.mhLibrary:checked').length) {
@@ -550,7 +558,7 @@ define(['loading'], function (loading) {
                 view.querySelectorAll('.mhSavedNote').forEach(function (x) { x.textContent = 'Saved.'; });
             }, function (why) {
                 loading.hide();
-                if (why === 'nolib') return;
+                if (why === 'nolib' || why === 'nofolder') return;
                 view.querySelectorAll('.mhSavedNote').forEach(function (x) { x.textContent = 'Could not save.'; });
             });
         });

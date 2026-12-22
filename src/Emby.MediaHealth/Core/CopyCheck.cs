@@ -53,6 +53,21 @@ namespace Emby.MediaHealth.Core
                 + $"but the contents differ: checksum {result.Hash} here, {other.Hash} there");
         }
 
+        /// <summary>
+        /// For a file checked in full again: when its size and date are still those of the first check, the first checksum
+        /// stays the one to compare with, and other contents are a finding (bit rot), not the new normal.
+        /// </summary>
+        public static void KeepFirst(FileResult first, FileResult now)
+        {
+            if (first?.Hash == null || first.Stamp == null || now?.Stamp == null || !now.Stamp.Matches(first.Stamp)) return;
+            if (now.Hash != null && !string.Equals(now.Hash, first.Hash, StringComparison.OrdinalIgnoreCase) && now.Issues.All(i => i.Kind != Kinds.ContentsChanged))
+                now.Issues.Insert(0, new Issue(Kinds.ContentsChanged,
+                    $"checksum {now.Hash} no longer matches {first.Hash} from {first.CheckedUtc.ToLocalTime():d MMM yyyy}; size and date are unchanged"));
+            else if (now.Hash == null)
+                now.Issues.InsertRange(0, first.Issues.Where(i => i.Kind == Kinds.ContentsChanged));
+            now.Hash = first.Hash;
+        }
+
         private static bool SameName(string path, string name) =>
             string.Equals(Path.GetFileName(path), name, StringComparison.OrdinalIgnoreCase);
 
