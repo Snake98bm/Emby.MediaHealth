@@ -35,49 +35,67 @@ namespace Emby.MediaHealth.Core
         /// ticked is there and not empty, so one always stays.
         /// </summary>
         /// <param name="isLibraryFolder">Whether a folder is one a library points at: such a folder is never removed.</param>
+        /// <param name="prepared">Copies already made for a backup folder (see <see cref="BackupManager.PrepareCopy"/>), by path.</param>
+        /// <param name="isEpisode">Whether Emby has the file as an episode: its folder is a season's, never removed.</param>
         /// <returns>Each path with null when deleted, else why not.</returns>
         public static Dictionary<string, string> Remove(IList<string> ticked, HealthState state, BackupMode mode, string backupFolder,
-            Func<string, bool> isLibraryFolder, ILogger log)
+            Func<string, bool> isLibraryFolder, ILogger log, IDictionary<string, string> prepared = null, Func<string, bool> isEpisode = null)
         {
             var results = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var all = new HashSet<string>(ticked ?? new string[0], StringComparer.OrdinalIgnoreCase);
             foreach (var path in all.ToList())
             {
-                try { results[path] = One(path, all, state, mode, backupFolder, isLibraryFolder, log); }
+                try { results[path] = One(path, all, state, mode, backupFolder, isLibraryFolder, log, prepared, isEpisode); }
                 catch (Exception ex) { results[path] = ex.Message; }
             }
             return results;
         }
 
-        private static string One(string path, HashSet<string> ticked, HealthState state, BackupMode mode, string backupFolder,
-            Func<string, bool> isLibraryFolder, ILogger log)
+        /// <summary>Why this file may not be deleted, or null.</summary>
+        public static string WhyNot(string path, ICollection<string> ticked, HealthState state)
         {
-            if (state.IsRestored(path)) return "it was restored from its backup, so it is left as it is";
             if (!state.Results.TryGetValue(path, out var r)) return "it is no longer on the list";
-            var damage = r.Issues.Where(i => DamageKinds.Contains(i.Kind)).ToList();
             var twice = r.Issues.FirstOrDefault(i => i.Kind == Kinds.DuplicateEpisode);
-            if (damage.Count == 0 && twice == null) return "nothing on the list calls for deleting it";
-            if (damage.Count == 0)
+            if (!r.Issues.Any(i => DamageKinds.Contains(i.Kind)))
             {
+                if (twice == null) return "nothing on the list calls for deleting it";
                 var alive = (twice.Others ?? new List<string>()).Where(Present).ToList();
                 if (alive.Count == 0) return "its other copy is missing or empty, so this one stays";
-                if (alive.All(ticked.Contains)) return "every copy of this episode is ticked: tick only the one to delete";
+                var good = alive.Where(o => !ListedDamaged(state, o)).ToList();
+                if (good.Count == 0) return "its other copy is on the damaged list, so this one stays. Delete or replace the damaged one";
+                if (good.All(o => ticked.Contains(o, StringComparer.OrdinalIgnoreCase))) return "every copy of this episode is ticked: tick only the one to delete";
             }
-            if (!File.Exists(path)) return "it is no longer there";
+            return File.Exists(path) ? null : "it is no longer there";
+        }
 
-            var result = BackupManager.Remove(path, mode, backupFolder);
+        /// <summary>Whether a file has a finding that says it is damaged, not marked as fine.</summary>
+        public static bool ListedDamaged(HealthState state, string path) =>
+            state.Results.TryGetValue(path, out var r) && r.Issues.Any(i => DamageKinds.Contains(i.Kind) && !state.IsIgnored(path, i.Kind));
+
+        private static string One(string path, HashSet<string> ticked, HealthState state, BackupMode mode, string backupFolder,
+            Func<string, bool> isLibraryFolder, ILogger log, IDictionary<string, string> prepared, Func<string, bool> isEpisode)
+        {
+            var no = WhyNot(path, ticked, state);
+            if (no != null) return no;
+            var damage = state.Results[path].Issues.Where(i => DamageKinds.Contains(i.Kind)).ToList();
+            string copy = null;
+            if (prepared != null && prepared.TryGetValue(path, out copy) && new FileInfo(copy).Length != new FileInfo(path).Length)
+                return "it changed while its backup was being made, so nothing was deleted";
+
+            var result = BackupManager.Remove(path, mode, backupFolder, copy);
             if (result.OlderBackupTo != null) BackupLedger.NoteSetAside(state, path, result);
             if (!result.Success) return result.Message;
             var why = damage.Count > 0 ? string.Join("; ", damage.Select(i => Kinds.Title(i.Kind)).Distinct()) : "a second copy of the same episode";
             if (result.NewBackup != null)
             {
                 result.NewBackup.Changes = new List<string> { $"Deleted from the list ({why}). Restore puts it back." };
+                result.NewBackup.Deleted = true;
                 state.Backups.Add(result.NewBackup);
             }
             log?.Info($"Deleted \"{path}\" ({why})" + (result.NewBackup != null ? $"; backup {result.BackupPath}, Restore puts it back" : "; no backup kept"));
 
             // A film's own folder goes too. A file among others (an episode in its season) leaves its folder alone.
-            if (damage.Count > 0)
+            if (damage.Count > 0 && !Episodes.FromFileName(path).HasValue && !(isEpisode?.Invoke(path) ?? false))
             {
                 var dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir) && !(isLibraryFolder?.Invoke(dir) ?? true))
@@ -93,6 +111,7 @@ namespace Emby.MediaHealth.Core
                 }
             }
 
+            state.ForgetRestored(path);
             state.Results.Remove(path);
             foreach (var other in state.Results.Values)
             {
@@ -111,6 +130,10 @@ namespace Emby.MediaHealth.Core
             catch (Exception) { return false; }
         }
 
+        private static bool IsKept(string name) =>
+            name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase) || name.IndexOf(".bak.", StringComparison.OrdinalIgnoreCase) >= 0
+            || System.Text.RegularExpressions.Regex.IsMatch(name, @"\.[a-z]+-(newer|old)(-\d+)?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
         internal const string BackupInside = "a MediaHealth backup is in it";
 
         /// <summary>
@@ -125,6 +148,9 @@ namespace Emby.MediaHealth.Core
             var files = Directory.GetFiles(dir, "*", SearchOption.AllDirectories);
             if (files.Any(f => Video.Contains(Path.GetExtension(f)))) return "another video is in it";
             if (files.Any(f => f.IndexOf(BackupPaths.SideBySideSuffix, StringComparison.OrdinalIgnoreCase) >= 0)) return BackupInside;
+            // Another plugin's backup (SubTools, AudioRemover), or a newer copy a restore set aside: it may be the only copy.
+            var keep = files.FirstOrDefault(f => IsKept(Path.GetFileName(f)));
+            if (keep != null) return $"the backup \"{Path.GetFileName(keep)}\" is in it";
             foreach (var f in files)
                 if (new FileInfo(f).Length > KeepIfLargerThan) return $"\"{Path.GetFileName(f)}\" in it is over 100 MB and may be worth keeping";
             Directory.Delete(dir, true);

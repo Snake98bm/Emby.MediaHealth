@@ -19,7 +19,9 @@ namespace Emby.MediaHealth
             _paths = appPaths;
             _json = json;
             State = new StateStore(appPaths.PluginConfigurationsPath, json);
-            LogDirectory = appPaths.LogDirectoryPath;
+            LogDirectory = Path.Combine(appPaths.PluginConfigurationsPath, RunLog.FolderName);
+            RunLog.MoveFrom(appPaths.LogDirectoryPath, LogDirectory);
+            OtherPlugins = new OtherPluginRecords(appPaths.PluginConfigurationsPath, json);
             RunLog.KeepDays = () => Configuration.KeepLogDays;
             Slots = new JobSlots(() => Configuration.RunSideBySide ? Math.Min(4, Math.Max(1, Configuration.HeavyJobsAtOnce)) : 1);
         }
@@ -126,7 +128,30 @@ namespace Emby.MediaHealth
 
         internal StateStore State { get; }
 
+        /// <summary>Not Emby's own log folder: Emby deletes everything there after a few days, whatever "Keep run logs" says.</summary>
         internal string LogDirectory { get; }
+
+        /// <summary>SubTools' and AudioRemover's backup records.</summary>
+        internal OtherPluginRecords OtherPlugins { get; }
+
+        /// <summary>
+        /// Puts right what a crash left half done. Not while a rewrite is going on: the name on record is then the one
+        /// it is working on.
+        /// </summary>
+        internal void RepairAfterCrash(HealthState state, Action<string> say)
+        {
+            if (!RewriteGate.Wait(0)) return;
+            try
+            {
+                lock (StateGate)
+                {
+                    if (state.InProgress == null && state.Renaming.Count == 0 && StateStore.LastFallback == null) return;
+                    CrashRepair.Run(state, Backups, Configuration.BackupFolder, say);
+                    SaveState(state);
+                }
+            }
+            finally { RewriteGate.Release(); }
+        }
 
         internal const string RunLogPrefix = "MediaHealth";
 
@@ -235,6 +260,8 @@ namespace Emby.MediaHealth
                 foreach (var f in _fixQueue.ToList())
                 {
                     if (!FixRunner.IsQuick(f.Value)) continue;
+                    // A delete copies the whole file to the backup folder first: that takes minutes, so the queue does it.
+                    if (f.Value.HasFlag(FixWhat.Delete) && Backups == BackupMode.BackupFolder) continue;
                     if (busyFolders != null && busyFolders.Contains(SafeDir(f.Key), StringComparer.OrdinalIgnoreCase)) continue;
                     taken[f.Key] = f.Value;
                     _fixQueue.Remove(f.Key);
@@ -288,6 +315,7 @@ namespace Emby.MediaHealth
                 _clicked.Clear();
                 _inHand.Clear();
                 _restoreQueue = new List<string>();
+                _restoresInHand.Clear();
                 SaveQueue();
             }
         }
@@ -309,6 +337,9 @@ namespace Emby.MediaHealth
             public DateTime SavedUtc { get; set; }
             public List<string> Paths { get; set; } = new List<string>();
             public List<int> What { get; set; } = new List<int>();
+
+            /// <summary>The backups Restore was clicked for.</summary>
+            public List<string> Restores { get; set; } = new List<string>();
         }
 
         // Called under _fixLock.
@@ -317,8 +348,9 @@ namespace Emby.MediaHealth
             try
             {
                 var all = _fixQueue.Concat(_inHand).Where(f => !f.Value.HasFlag(FixWhat.Delete)).ToList();
-                if (all.Count == 0) { if (File.Exists(QueueFile)) File.Delete(QueueFile); return; }
-                _json.SerializeToFile(new SavedQueue { SavedUtc = DateTime.UtcNow, Paths = all.Select(f => f.Key).ToList(), What = all.Select(f => (int)f.Value).ToList() }, QueueFile);
+                var restores = _restoresInHand.Concat(_restoreQueue).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (all.Count + restores.Count == 0) { if (File.Exists(QueueFile)) File.Delete(QueueFile); return; }
+                _json.SerializeToFile(new SavedQueue { SavedUtc = DateTime.UtcNow, Paths = all.Select(f => f.Key).ToList(), What = all.Select(f => (int)f.Value).ToList(), Restores = restores }, QueueFile);
             }
             catch (Exception) { }
         }
@@ -332,11 +364,13 @@ namespace Emby.MediaHealth
                 if (!File.Exists(QueueFile)) return 0;
                 var saved = _json.DeserializeFromFile<SavedQueue>(QueueFile);
                 File.Delete(QueueFile);
+                if (saved != null && DateTime.UtcNow - saved.SavedUtc <= TimeSpan.FromDays(1) && saved.Restores?.Count > 0) QueueRestores(saved.Restores);
+                var restores = saved?.Restores?.Count ?? 0;
                 if (saved?.Paths == null || saved.What == null || DateTime.UtcNow - saved.SavedUtc > TimeSpan.FromDays(1)) return 0;
                 var back = saved.Paths.Zip(saved.What, (p, w) => new KeyValuePair<string, FixWhat>(p, (FixWhat)w))
                     .Where(f => !string.IsNullOrEmpty(f.Key) && f.Value != FixWhat.None && !f.Value.HasFlag(FixWhat.Delete)).ToList();
                 if (back.Count > 0) QueueFixes(back);
-                return back.Count;
+                return back.Count + restores;
             }
             catch (Exception) { return 0; }
         }
@@ -428,7 +462,11 @@ namespace Emby.MediaHealth
 
         internal void QueueRestores(IEnumerable<string> backupPaths)
         {
-            lock (_fixLock) _restoreQueue = _restoreQueue.Concat(backupPaths).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            lock (_fixLock)
+            {
+                _restoreQueue = _restoreQueue.Concat(backupPaths).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                SaveQueue();
+            }
         }
 
         internal List<string> TakeRestores()
@@ -437,7 +475,19 @@ namespace Emby.MediaHealth
             {
                 var q = _restoreQueue;
                 _restoreQueue = new List<string>();
+                _restoresInHand.UnionWith(q);
                 return q;
+            }
+        }
+
+        // Taken by the fix queue and not finished yet: saved with the waiting ones, as the fixes in hand are.
+        private readonly HashSet<string> _restoresInHand = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        internal void RestoreDone(string backupPath)
+        {
+            lock (_fixLock)
+            {
+                if (_restoresInHand.Remove(backupPath)) SaveQueue();
             }
         }
     }

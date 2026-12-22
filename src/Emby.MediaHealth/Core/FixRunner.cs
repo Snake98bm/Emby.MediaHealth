@@ -61,6 +61,15 @@ namespace Emby.MediaHealth.Core
         /// </summary>
         public bool Unattended { get; set; }
 
+        /// <summary>SubTools' and AudioRemover's records, to tell their change of a video from a new copy.</summary>
+        public OtherPluginRecords Other { get; set; }
+
+        /// <summary>The library folders: a backup folder that overlaps one is refused.</summary>
+        public Func<IEnumerable<string>> LibraryFolders { get; set; }
+
+        /// <summary>For tests: called when the copy is ready, before it takes the video's place.</summary>
+        internal Action BeforeSwap { get; set; }
+
         public static FixWhat For(string kind) =>
             kind == Kinds.SarMismatch || kind == Kinds.SarOdd ? FixWhat.PixelShape
             : kind == Kinds.AudioTailSilent ? FixWhat.SilentTail
@@ -104,7 +113,13 @@ namespace Emby.MediaHealth.Core
         public async Task<string> Fix(string path, HealthState state, Func<HealthState, bool> save, BackupMode mode, string backupFolder,
             TimeSpan timeout, CancellationToken ct, FixWhat what = FixWhat.All)
         {
-            if (state.IsRestored(path)) return "it was restored from its backup, so it is left as it is";
+            // A click is a person's word: only the scheduled run leaves a restored file alone.
+            lock (Gate)
+            {
+                if (Unattended && state.LeaveRestored(path)) return "it was restored from its backup, so it is left as it is";
+                var folder = BackupPaths.Problem(state, mode, backupFolder, LibraryFolders?.Invoke());
+                if (folder != null) return folder;
+            }
             if (!File.Exists(path)) return "the file isn't there";
             var done = false;
             string why = null;
@@ -121,6 +136,7 @@ namespace Emby.MediaHealth.Core
                 if (problem == null) done = true;
                 else if (problem != NothingToDo) why = problem;
             }
+            if (done) lock (Gate) state.ForgetRestored(path);
             return done ? null : why ?? "there is nothing left to fix: the file is already right";
         }
 
@@ -129,6 +145,7 @@ namespace Emby.MediaHealth.Core
         private async Task<string> FixShape(string path, HealthState state, Func<HealthState, bool> save, BackupMode mode, string backupFolder,
             TimeSpan timeout, CancellationToken ct)
         {
+            var start = FileStamp.OrNull(path);
             var probe = await _checker.ProbeFile(path, timeout, ct).ConfigureAwait(false);
             var video = probe?.MainVideo;
             if (video == null) return "ffprobe can't read the video";
@@ -143,7 +160,7 @@ namespace Emby.MediaHealth.Core
 
             var was = $"file {container?.ToString() ?? "1:1"}, video {inside?.ToString() ?? "not set"}";
             _log.Info($"Fixing pixel shape of {path}: {was} -> {target}");
-            return await Replace(path, state, save, mode, backupFolder, ct,
+            return await Replace(path, start, state, save, mode, backupFolder, ct,
                 () => _fixer.MakeFixedCopy(path, probe, target.Value, TimeSpan.FromHours(3), ct),
                 $"Pixel shape set to {target} (was: {was}); no re-encode",
                 new[] { Kinds.SarMismatch, Kinds.SarOdd }).ConfigureAwait(false);
@@ -152,6 +169,7 @@ namespace Emby.MediaHealth.Core
         private async Task<string> TrimTail(string path, HealthState state, Func<HealthState, bool> save, BackupMode mode, string backupFolder,
             TimeSpan timeout, CancellationToken ct)
         {
+            var start = FileStamp.OrNull(path);
             var probe = await _checker.ProbeFile(path, timeout, ct).ConfigureAwait(false);
             if (probe?.MainVideo == null) return "ffprobe can't read the video";
             // Measured again now, never taken from the last check: the file may have been replaced since.
@@ -164,14 +182,23 @@ namespace Emby.MediaHealth.Core
                 return "the sound after the picture isn't silent" + (peak.HasValue ? $" (loudest {peak.Value:0} dB)" : " (it couldn't be measured)") + ", so the file is left alone";
 
             _log.Info($"Trimming {AudioTail.Span(tail.Length)} of silence off the end of {path} (the picture ends at {AudioTail.Clock(tail.VideoEnd)})");
-            return await Replace(path, state, save, mode, backupFolder, ct,
+            return await Replace(path, start, state, save, mode, backupFolder, ct,
                 () => _trimmer.MakeTrimmedCopy(path, probe, tail, TimeSpan.FromHours(3), ct),
                 $"Trimmed {AudioTail.Span(tail.Length)} of silent sound after the picture's end at {AudioTail.Clock(tail.VideoEnd)}; no re-encode",
                 new[] { Kinds.AudioTailSilent, Kinds.AudioTailSound }).ConfigureAwait(false);
         }
 
+        private static string Swapped(string path, FileStamp start)
+        {
+            var now = FileStamp.OrNull(path);
+            return start != null && start.Matches(now) ? null
+                : now == null ? "the file went away while its fixed copy was being made, so nothing was changed"
+                : "the file was replaced or changed while its fixed copy was being made, so the new file was left alone. Check it again, then fix it if it still needs it";
+        }
+
         /// <summary>Free-space check, the fixed copy, the backup and the swap: the same for every fix.</summary>
-        private async Task<string> Replace(string path, HealthState state, Func<HealthState, bool> save, BackupMode mode, string backupFolder,
+        /// <param name="start">The file's size and date before anything was read from it: another file in its place is never overwritten.</param>
+        private async Task<string> Replace(string path, FileStamp start, HealthState state, Func<HealthState, bool> save, BackupMode mode, string backupFolder,
             CancellationToken ct, Func<Task<(string Temp, string Problem)>> makeCopy, string note, string[] fixedKinds)
         {
             var size = new FileInfo(path).Length;
@@ -185,78 +212,149 @@ namespace Emby.MediaHealth.Core
             lock (Gate)
             {
                 state.InProgress = path;
+                state.InProgressBackup = null;
                 save(state);
             }
+            string prepared = null;
             try
             {
                 var (temp, problem) = await makeCopy().ConfigureAwait(false);
                 if (temp == null) return problem;
+                BeforeSwap?.Invoke();
+                bool copyFirst;
+                lock (Gate) copyFirst = copiesBackup && BackupLedger.OriginalOf(state, path, start, File.Exists, out _, Other) == null;
+                if (copyFirst && Swapped(path, start) == null)
+                {
+                    // A whole video to another folder takes minutes: done before the list of results is held.
+                    try { prepared = BackupManager.PrepareCopy(path, backupFolder); }
+                    catch (Exception ex)
+                    {
+                        BackupManager.TryDelete(temp);
+                        return "could not back up the original, it was left unchanged: " + ex.Message;
+                    }
+                }
                 lock (Gate)
                 {
+                    var changed = Swapped(path, start);
+                    if (changed != null)
+                    {
+                        BackupManager.TryDelete(temp);
+                        return changed;
+                    }
+                    var kept = BackupLedger.OriginalOf(state, path, start, File.Exists, out var replaced, Other);
+                    if (kept == null && mode != BackupMode.None)
+                    {
+                        // On record before the swap: after a hard stop in the middle of it the original is found again.
+                        state.InProgressBackup = BackupPaths.For(path, mode, backupFolder);
+                        save(state);
+                    }
+                    var result = BackupManager.ReplaceVideo(path, temp, mode, backupFolder, kept?.BackupPath, prepared);
+                    prepared = result.Success ? null : prepared;
+                    BackupLedger.Record(state, path, result, kept, replaced, result.Success ? FileStamp.Of(path) : null, new List<string> { note }, start);
+                    if (!result.Success) return result.Message;
+                    if (result.Message != null) _log.Warn($"{path}: {result.Message}");
+                    _log.Info($"Fixed {path}" + (result.BackupPath != null ? $"; backup {result.BackupPath}" : "; no backup kept"));
 
-                var stamp = FileStamp.Of(path);
-                var kept = BackupLedger.OriginalOf(state, path, stamp, File.Exists, out var replaced);
-                var result = mode == BackupMode.None
-                    ? BackupManager.ReplaceVideo(path, temp, BackupMode.NextToOriginal, backupFolder, null)
-                    : BackupManager.ReplaceVideo(path, temp, mode, backupFolder, kept?.BackupPath);
-                if (mode == BackupMode.None && result.Success && result.BackupPath != null)
-                {
-                    BackupManager.TryDelete(result.BackupPath);
-                    result.NewBackup = null;
-                }
-                BackupLedger.Record(state, path, result, kept, replaced, result.Success ? FileStamp.Of(path) : null, new List<string> { note });
-                if (!result.Success) return result.Message;
-                _log.Info($"Fixed {path}" + (result.BackupPath != null && mode != BackupMode.None ? $"; backup {result.BackupPath}" : "; no backup kept"));
-
-                if (state.Results.TryGetValue(path, out var r))
-                {
-                    r.Issues = r.Issues.Where(i => !fixedKinds.Contains(i.Kind)).ToList();
-                    // The file is new now: the next run checks it in full and saves its new checksum.
-                    r.Stamp = null;
-                    r.Hash = null;
-                }
-                return null;
+                    if (state.Results.TryGetValue(path, out var r))
+                    {
+                        r.Issues = r.Issues.Where(i => !fixedKinds.Contains(i.Kind)).ToList();
+                        // The file is new now: the next run checks it in full and saves its new checksum.
+                        r.Stamp = null;
+                        r.Hash = null;
+                    }
+                    return null;
                 }
             }
             finally
             {
+                BackupManager.TryDelete(prepared);
                 lock (Gate)
                 {
                     state.InProgress = null;
+                    state.InProgressBackup = null;
                     Leftovers.Clean(path);
                     save(state);
                 }
             }
         }
 
-        /// <summary>Puts a backup back over the fixed file; the file is never fixed again automatically.</summary>
-        public static string Restore(HealthState state, string backupPath, ILogger log)
+        /// <summary>
+        /// Puts a backup back over the fixed file; the scheduled run never fixes that file again. A file there that isn't
+        /// the one MediaHealth wrote (a newer copy, or one another plugin changed since) is kept under another name.
+        /// </summary>
+        /// <param name="gate">Held only while the list and the names change, not while a whole video is copied.</param>
+        /// <returns>null when restored, else why not.</returns>
+        public static string Restore(HealthState state, string backupPath, ILogger log, object gate = null)
         {
-            var entry = state.Backups.FirstOrDefault(b => string.Equals(b.BackupPath, backupPath, StringComparison.OrdinalIgnoreCase));
+            gate = gate ?? new object();
+            string prepared = null;
+            BackupEntry entry;
+            lock (gate) entry = state.Backups.FirstOrDefault(b => string.Equals(b.BackupPath, backupPath, StringComparison.OrdinalIgnoreCase));
             if (entry == null) return "that backup isn't on the list";
             if (!File.Exists(entry.BackupPath)) return "the backup file isn't there";
             try
             {
-                BackupManager.Restore(entry);
+                if (!string.Equals(Path.GetDirectoryName(entry.BackupPath), Path.GetDirectoryName(entry.OriginalPath), StringComparison.OrdinalIgnoreCase))
+                {
+                    var room = FreeSpace.Problem(new FileInfo(entry.BackupPath).Length, FreeSpace.Available(Path.GetDirectoryName(entry.OriginalPath)), false, null, false);
+                    if (room != null) return room;
+                }
+                prepared = BackupManager.PrepareRestore(entry);
+                lock (gate)
+                {
+                    if (!state.Backups.Contains(entry))
+                    {
+                        BackupManager.TryDelete(prepared);
+                        return "that backup isn't on the list any more";
+                    }
+                    var there = FileStamp.OrNull(entry.OriginalPath);
+                    var ours = there == null || !entry.Superseded
+                        && (IsDeletedFile(entry) ? there.Matches(entry.Result) : BackupLedger.StillHoldsOriginal(entry, there, null));
+                    var aside = ours ? null : BackupManager.NewerCopyName(entry.OriginalPath);
+                    BackupManager.Restore(entry, aside, prepared);
+                    if (aside != null)
+                        log.Warn($"The file at {entry.OriginalPath} wasn't the one MediaHealth wrote (a newer copy, or changed since): it was kept as {aside}. Delete that file when you don't need it.");
+                    state.Backups.Remove(entry);
+                    state.MarkRestored(entry.OriginalPath, FileStamp.OrNull(entry.OriginalPath));
+                    state.Results.Remove(entry.OriginalPath);
+                }
             }
             catch (Exception ex)
             {
                 return ex.Message;
             }
-            state.Backups.Remove(entry);
-            state.MarkRestored(entry.OriginalPath);
-            state.Results.Remove(entry.OriginalPath);
             log.Info($"Restored {entry.OriginalPath} from {entry.BackupPath}");
             return null;
         }
 
-        /// <summary>Deletes backups older than <paramref name="days"/>; one only comes off the list once its file is gone.</summary>
+        /// <summary>A backup of a file that was deleted on purpose (from the list, or an unreadable .nfo): nothing is meant to be in its place.</summary>
+        internal static bool IsDeletedFile(BackupEntry b) =>
+            b.Deleted || b.RemoveFolder || BackupCleanup.IsSubtitle(b.OriginalPath ?? "")
+            // (Deleted by a version before 0.6.1.)
+            || b.Changes != null && b.Changes.Any(c => c != null && c.StartsWith("Deleted from the list", StringComparison.Ordinal));
+
+        private static bool Present(string path)
+        {
+            try { var f = new FileInfo(path); return f.Exists && f.Length > 0; }
+            catch (Exception) { return false; }
+        }
+
+        /// <summary>
+        /// Deletes backups older than <paramref name="days"/>, counted from the last fix that relied on them; one only comes
+        /// off the list once its file is gone. A backup whose video is missing or empty may be the only copy and stays,
+        /// unless the file was deleted on purpose.
+        /// </summary>
         public static int CleanOldBackups(HealthState state, int days, ILogger log, DateTime nowUtc)
         {
             if (days <= 0) return 0;
             var removed = 0;
-            foreach (var b in state.Backups.Where(b => nowUtc - b.CreatedUtc > TimeSpan.FromDays(days)).ToList())
+            foreach (var b in state.Backups.Where(b => nowUtc - b.AgeFromUtc() > TimeSpan.FromDays(days)).ToList())
             {
+                if (!IsDeletedFile(b) && !Present(b.OriginalPath) && !BackupCleanup.ConfirmedGone(b.BackupPath))
+                {
+                    log.Info($"Kept old backup {b.BackupPath}: its video is missing or empty, so it may be the only copy");
+                    continue;
+                }
                 switch (BackupCleanup.Remove(b.BackupPath, out var why))
                 {
                     case BackupCleanup.Result.Deleted:
@@ -264,7 +362,7 @@ namespace Emby.MediaHealth.Core
                         state.Backups.Remove(b);
                         removed++;
                         log.Info($"Deleted old backup {b.BackupPath}");
-                        if (b.RemoveFolder)
+                        if (b.RemoveFolder && !Episodes.FromFileName(b.OriginalPath).HasValue)
                         {
                             // The backup of a film deleted from the list was the last thing holding its folder.
                             var dir = System.IO.Path.GetDirectoryName(b.OriginalPath);

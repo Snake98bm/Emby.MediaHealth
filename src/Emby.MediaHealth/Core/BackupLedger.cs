@@ -33,17 +33,34 @@ namespace Emby.MediaHealth.Core
             return (written - backup.CreatedUtc).Duration() <= OldBackupWindow;
         }
 
+        /// <summary>A file of this size or more that has exactly the size MediaHealth wrote is that file, whatever its date says.</summary>
+        internal const long SizeAloneFrom = 1L << 20;
+
+        /// <summary>
+        /// Whether the present file still goes back to this backup: it is the file MediaHealth wrote, that file with only its
+        /// date reset (a copy tool), or that file changed since by SubTools or AudioRemover.
+        /// </summary>
+        public static bool StillHoldsOriginal(BackupEntry backup, FileStamp current, OtherPluginRecords other)
+        {
+            if (IsOurOutput(backup, current)) return true;
+            if (backup?.Result == null || current == null) return false;
+            if (backup.Result.Size == current.Size && current.Size >= SizeAloneFrom) return true;
+            return other != null && other.ChangedInPlace(backup.OriginalPath, backup.Result, current);
+        }
+
         /// <summary>
         /// The backup to keep when the video is rewritten again: its oldest backup that is still there, when the file is
         /// the one MediaHealth wrote. Null when it has none or the file was replaced since: a new backup is made then.
         /// </summary>
         /// <param name="replaced">true when the file has backups but isn't the file MediaHealth wrote: they are an earlier file's.</param>
-        public static BackupEntry OriginalOf(HealthState state, string path, FileStamp current, Func<string, bool> exists, out bool replaced)
+        /// <param name="other">SubTools' and AudioRemover's records, to tell their rewrite of the same file from a new copy; null: not looked at.</param>
+        public static BackupEntry OriginalOf(HealthState state, string path, FileStamp current, Func<string, bool> exists, out bool replaced,
+            OtherPluginRecords other = null)
         {
             var mine = For(state, path);
             replaced = false;
             if (mine.Count == 0) return null;
-            if (!mine.Any(b => IsOurOutput(b, current)))
+            if (!mine.Any(b => StillHoldsOriginal(b, current, other)))
             {
                 replaced = true;
                 return null;
@@ -57,7 +74,9 @@ namespace Emby.MediaHealth.Core
         /// <param name="kept">The backup <see cref="OriginalOf"/> chose, or null.</param>
         /// <param name="replaced">As <see cref="OriginalOf"/> said.</param>
         /// <param name="now">The rewritten file's size and date.</param>
-        public static void Record(HealthState state, string path, ReplaceResult result, BackupEntry kept, bool replaced, FileStamp now, List<string> notes)
+        /// <param name="from">Size and date of the file the rewrite started from.</param>
+        public static void Record(HealthState state, string path, ReplaceResult result, BackupEntry kept, bool replaced, FileStamp now, List<string> notes,
+            FileStamp from = null)
         {
             if (result.OlderBackupTo != null) NoteSetAside(state, path, result);
             if (!result.Success) return;
@@ -69,12 +88,15 @@ namespace Emby.MediaHealth.Core
             {
                 result.NewBackup.Changes = notes;
                 result.NewBackup.Result = now;
+                NoteStart(result.NewBackup, from);
                 state.Backups.Add(result.NewBackup);
             }
             else if (kept != null)
             {
                 // The backup from an earlier run is still the original: it now undoes this run's changes too.
                 kept.Result = now;
+                NoteStart(kept, from);
+                kept.LastUsedUtc = DateTime.UtcNow;
                 if (kept.Changes != null) kept.Changes = kept.Changes.Concat(notes ?? new List<string>()).Distinct().ToList();
             }
         }
@@ -90,6 +112,14 @@ namespace Emby.MediaHealth.Core
             }
             entry.BackupPath = result.OlderBackupTo;
             Supersede(entry);
+        }
+
+        // SubTools and AudioRemover can read these to see that its file was changed here, not replaced. The latest few are enough.
+        private static void NoteStart(BackupEntry entry, FileStamp from)
+        {
+            if (from == null) return;
+            entry.StartedFrom = (entry.StartedFrom ?? new List<FileStamp>()).Concat(new[] { from }).ToList();
+            if (entry.StartedFrom.Count > 10) entry.StartedFrom.RemoveAt(0);
         }
 
         private static void Supersede(BackupEntry entry)

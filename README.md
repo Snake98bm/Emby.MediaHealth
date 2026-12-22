@@ -67,9 +67,9 @@ Fixes work like SubRemover's rewrites: the fixed copy is written next to the fil
 (same tracks; for a pixel shape the same length and the new shape in both the container and the video header; for a
 trim the whole picture still there), the original is backed up
 (`Movie.mkv.mediahealth.bak` next to it, or a backup folder), then the copy takes its place. A crash part-way is cleaned
-up at the next run. The Backups tab restores a file; a restored file is never fixed again automatically. Backups older
+up at the next run. The Backups tab restores a file; a restored file is never fixed again automatically (a Fix click still works). Backups older
 than 30 days (setting) are deleted at the start of a run, and only come off the list once their file is really gone.
-Run logs (`MediaHealth-*.txt` in Emby's log folder) are kept 30 days.
+Run logs (`MediaHealth-*.txt` in the `MediaHealth-logs` folder next to the plugin's settings) are kept 30 days.
 
 ## Notifications
 
@@ -186,6 +186,30 @@ Two fixes that were refused by their own after-check (forum report):
 
 - **Pixel shape on MP4**: frame sizes like 1916x1036 came out a hair off square again (28801:28800, 32767:32766) and the fixed copy was thrown away. ffmpeg's `-aspect` option rounds the shape to numbers up to 255. The fix now leaves that option out when it can't carry the shape exactly, and tries the other way before giving up.
 - **Silent end trim**: "its picture ends at 0.0s" on a copy that was fine. When no picture was found in the copy's last half minute (another track keeps the file long, or cover art is listed as the first video), that was taken for no picture at all. The last picture is now looked for, and cover art is never taken for the film's video in any test.
+
+## 0.6.1
+
+- **The status box is stacked**: what you just asked for, the check, the counts and the last fixes each have a line of their own.
+- **Episode rename says why on the row.** A file that could not be renamed now shows the reason on its own line on the page. When a ticked file is stuck behind another ticked file that could not move, it says so and points at that file, instead of "which isn't being renamed".
+- **One click, one send.** After a Fix, Rename or Re-match click the ticks come off and the button greys out at once, so a second click can't send the same files again while the first is being answered.
+- **Clearer wording on the .nfo groups.** The button now reads "Replace the ticked .nfo files (videos are not touched)" and the text says it is the small .nfo text file that is removed, not the video.
+
+Fixes from a full code review of 0.6.0:
+
+- **Restore never deletes a newer copy.** When the file there isn't the one MediaHealth wrote, it is kept next to the restored one as `.mediahealth-newer`, and the log says so. A restore that fails leaves everything as it was, waits for a fix of the same file, and a click on Restore outlives an Emby restart.
+- **A new copy put in place during a fix is left alone**, whatever the backup setting.
+- **Fixed files keep what they had**: subtitles that were off stay off, Dolby Vision in MP4 stays marked, MKV cover pictures stay covers, MP4 and MOV chapters and timecode come through once, and an MP4 that starts fast over the web still does. A read error during the copy stops it, and where the picture ends is compared with the original.
+- **SubTools and AudioRemover.** MediaHealth reads their records, so a video they changed after a fix keeps its true original as the backup.
+- **Backup folder**: MediaHealth uses a `MediaHealth` folder of its own in it, refuses an empty setting, a folder inside a library, or one whose share isn't mounted, and never checks backups as if they were videos. Copying to or from it no longer holds up the page.
+- **Backups follow a moved or renamed folder.** Their age counts from the last fix that relied on them, and a backup whose video is missing or empty stays.
+- **After a crash or power cut**: a video left missing in the middle of a swap is put back when Emby starts, a half-done episode rename is finished or undone, and the record of checks and backups has a second copy to fall back to.
+- **Backups set to None** leaves an original from an earlier fix alone.
+- **A restored file can be fixed, renamed or deleted from the page again**; only the scheduled run leaves it alone, and only until another file takes its place.
+- **Deletes**: a second copy stays when the other one is on the damaged list. Only a film's own folder is removed with it, never a season's, and never one that holds another plugin's backup.
+- **"Check if playable" compares with the first checksum**, so a file whose contents changed by themselves stays listed.
+- **Episode rename** keeps the encoding of the .nfo and backs it up.
+- **Run logs have a folder of their own**, because Emby empties its log folder after a few days.
+- A check started for new files can no longer cut the next full check down to new files, and the deep check stops when the scan ends on an error. On Linux a fixed file keeps its group when the owner can't be set.
 
 ## 0.6.0
 

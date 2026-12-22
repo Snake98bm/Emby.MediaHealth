@@ -40,6 +40,22 @@ namespace Emby.MediaHealth
             _library.ItemAdded += OnAdded;
             ResumeAfterUpdate();
             ResumeQueues();
+            // On a thread of its own: a share may take a while to answer.
+            System.Threading.Tasks.Task.Run(() => RepairAfterCrash());
+        }
+
+        // A fix or rename a crash cut off half way: a video left under its backup's name is put back now, not at the next check.
+        private void RepairAfterCrash()
+        {
+            try
+            {
+                var plugin = Plugin.Instance;
+                if (plugin == null) return;
+                var state = plugin.AcquireState();
+                try { plugin.RepairAfterCrash(state, line => _log.Warn("MediaHealth: " + line)); }
+                finally { plugin.ReleaseState(); }
+            }
+            catch (Exception ex) { _log.Warn("MediaHealth: could not look for work that was cut short: " + ex.Message); }
         }
 
         // Fixes and re-checks that were waiting or in hand when Emby stopped: taken up again two minutes after it is back.
@@ -138,7 +154,12 @@ namespace Emby.MediaHealth
                 _log.Info("MediaHealth: Emby added new files, starting the check for them");
                 _tasks.QueueScheduledTask<CheckMediaTask>();
             }
-            catch (Exception ex) { _log.Warn("MediaHealth: could not start the check for new files: " + ex.Message); }
+            catch (Exception ex)
+            {
+                // Not started: the next check must not be cut down to new files for it.
+                Plugin.Instance?.TakeNewFilesOnly();
+                _log.Warn("MediaHealth: could not start the check for new files: " + ex.Message);
+            }
         }
     }
 }

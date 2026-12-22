@@ -17,6 +17,13 @@ namespace Emby.MediaHealth.Core
             return new FileStamp { Size = info.Length, LastWriteTicksUtc = info.LastWriteTimeUtc.Ticks };
         }
 
+        /// <summary>The file's size and date, or null when it can't be read.</summary>
+        public static FileStamp OrNull(string path)
+        {
+            try { return File.Exists(path) ? Of(path) : null; }
+            catch (Exception) { return null; }
+        }
+
         public bool Matches(FileStamp other) =>
             other != null && other.Size == Size && other.LastWriteTicksUtc == LastWriteTicksUtc;
     }
@@ -26,6 +33,23 @@ namespace Emby.MediaHealth.Core
         public string OriginalPath { get; set; }
         public string BackupPath { get; set; }
         public DateTime CreatedUtc { get; set; }
+
+        /// <summary>
+        /// When a later fix last relied on this backup (it was kept as the original). The age rule counts from the later
+        /// of this and <see cref="CreatedUtc"/>, so the newest fix stays undoable for the full time.
+        /// </summary>
+        public DateTime? LastUsedUtc { get; set; }
+
+        public DateTime AgeFromUtc() => LastUsedUtc.HasValue && LastUsedUtc.Value > CreatedUtc ? LastUsedUtc.Value : CreatedUtc;
+
+        /// <summary>
+        /// Size and date of the files its fixes started from, newest last, so another plugin can tell a video changed by
+        /// MediaHealth from a new copy.
+        /// </summary>
+        public List<FileStamp> StartedFrom { get; set; }
+
+        /// <summary>The file was deleted on purpose (a delete from the list): there is no file where it was, and the age rule still counts.</summary>
+        public bool Deleted { get; set; }
 
         /// <summary>What MediaHealth changed, shown on the restore list.</summary>
         public List<string> Changes { get; set; }
@@ -121,8 +145,20 @@ namespace Emby.MediaHealth.Core
         /// <summary>Videos put back by a restore: never fixed again automatically.</summary>
         public List<string> Restored { get; set; } = new List<string>();
 
+        /// <summary>
+        /// Size and date of the files a restore put back: once another file is in its place, that one may be fixed again.
+        /// Paths restored before 0.6.1 have none.
+        /// </summary>
+        public Dictionary<string, FileStamp> RestoredFiles { get; set; } = new Dictionary<string, FileStamp>(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>The video being changed right now, so leftovers can be cleaned up if Emby stops mid-way.</summary>
         public string InProgress { get; set; }
+
+        /// <summary>The new backup being made for <see cref="InProgress"/> while its new file is swapped in.</summary>
+        public string InProgressBackup { get; set; }
+
+        /// <summary>The episode renames being done right now, one entry a folder: finished or undone after a hard stop.</summary>
+        public List<RenameJournal> Renaming { get; set; } = new List<RenameJournal>();
 
         public static string IgnoreKey(string path, string kind) => path + "|" + kind;
 
@@ -130,9 +166,30 @@ namespace Emby.MediaHealth.Core
 
         public bool IsRestored(string path) => Restored.Contains(path, StringComparer.OrdinalIgnoreCase);
 
-        public void MarkRestored(string path)
+        public void MarkRestored(string path, FileStamp file = null)
         {
             if (!IsRestored(path)) Restored.Add(path);
+            if (file != null) RestoredFiles[path] = file; else RestoredFiles.Remove(path);
+        }
+
+        public void ForgetRestored(string path)
+        {
+            Restored.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
+            RestoredFiles.Remove(path);
+        }
+
+        /// <summary>
+        /// Whether the file there now is one a person restored: the scheduled run leaves it alone. The mark goes once a
+        /// different file is in its place.
+        /// </summary>
+        public bool LeaveRestored(string path)
+        {
+            if (!IsRestored(path)) return false;
+            if (!RestoredFiles.TryGetValue(path, out var then) || then == null) return true;
+            var now = FileStamp.OrNull(path);
+            if (now == null || now.Matches(then)) return true;
+            ForgetRestored(path);
+            return false;
         }
     }
 
@@ -141,6 +198,11 @@ namespace Emby.MediaHealth.Core
         private readonly string _path;
         private readonly IJsonSerializer _json;
         private static readonly object Lock = new object();
+
+        public const string PreviousSuffix = ".previous";
+
+        /// <summary>Set when a load fell back to the second copy; the next run logs it as a warning and clears it.</summary>
+        public static string LastFallback { get; set; }
 
         public StateStore(string folder, IJsonSerializer json)
         {
@@ -152,8 +214,25 @@ namespace Emby.MediaHealth.Core
         {
             lock (Lock)
             {
-                if (!File.Exists(_path)) return new HealthState();
-                var state = _json.DeserializeFromFile<HealthState>(_path) ?? new HealthState();
+                var previous = _path + PreviousSuffix;
+                if (!File.Exists(_path) && !File.Exists(previous)) return new HealthState();
+                HealthState state = null;
+                try
+                {
+                    if (File.Exists(_path) && new FileInfo(_path).Length > 0) state = _json.DeserializeFromFile<HealthState>(_path);
+                }
+                catch (Exception ex)
+                {
+                    if (!File.Exists(previous)) throw;
+                    LastFallback = $"the record file {_path} couldn't be read ({ex.Message}); using the copy from the save before";
+                }
+                if (state == null && File.Exists(previous))
+                {
+                    // Main file missing, empty or unreadable (a power cut while it was written): the save before it.
+                    LastFallback = LastFallback ?? $"the record file {_path} was missing or empty; using the copy from the save before";
+                    state = _json.DeserializeFromFile<HealthState>(previous);
+                }
+                state = state ?? new HealthState();
                 state.Results = new Dictionary<string, FileResult>(state.Results ?? new Dictionary<string, FileResult>(), StringComparer.OrdinalIgnoreCase);
                 foreach (var r in state.Results.Values)
                 {
@@ -163,6 +242,8 @@ namespace Emby.MediaHealth.Core
                 state.Ignored = state.Ignored ?? new List<string>();
                 state.Backups = state.Backups ?? new List<BackupEntry>();
                 state.Restored = state.Restored ?? new List<string>();
+                state.RestoredFiles = new Dictionary<string, FileStamp>(state.RestoredFiles ?? new Dictionary<string, FileStamp>(), StringComparer.OrdinalIgnoreCase);
+                state.Renaming = state.Renaming ?? new List<RenameJournal>();
                 return state;
             }
         }
@@ -173,8 +254,15 @@ namespace Emby.MediaHealth.Core
             {
                 var temp = _path + ".tmp";
                 _json.SerializeToFile(state, temp);
-                if (File.Exists(_path)) File.Replace(temp, _path, null);
-                else File.Move(temp, _path);
+                // Through to the disk before the swap, so a power cut can't leave an empty record behind the new name.
+                try { using (var f = new FileStream(temp, FileMode.Open, FileAccess.ReadWrite)) f.Flush(true); } catch (Exception) { }
+                // One step, so a crash never leaves the record half-written or missing; the one before it is the second copy.
+                if (File.Exists(_path) && new FileInfo(_path).Length > 0) File.Replace(temp, _path, _path + PreviousSuffix);
+                else
+                {
+                    if (File.Exists(_path)) File.Delete(_path);
+                    File.Move(temp, _path);
+                }
             }
         }
     }

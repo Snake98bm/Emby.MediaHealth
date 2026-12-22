@@ -38,12 +38,11 @@ namespace Emby.MediaHealth.Core
         }
 
         /// <param name="length">How much of the file to keep, in seconds from its start.</param>
-        public static IList<string> TrimArgs(string input, string output, double length) => new List<string>
-        {
-            "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", input, "-map", "0", "-c", "copy",
-            "-t", length.ToString("0.000", CultureInfo.InvariantCulture),
-            "-f", FfmpegArgs.MuxerFor(input), output
-        };
+        /// <param name="probe">The original's tracks, so each is kept as it is.</param>
+        public static IList<string> TrimArgs(string input, string output, double length, Probe probe = null) =>
+            TrackCopy.Args(input, output, probe, OwnArgs(length));
+
+        private static IList<string> OwnArgs(double length) => new[] { "-t", length.ToString("0.000", CultureInfo.InvariantCulture) };
 
         /// <summary>
         /// Writes the trimmed copy next to the original (<see cref="Leftovers.TempSuffix"/>) and checks it. The original
@@ -53,20 +52,9 @@ namespace Emby.MediaHealth.Core
         public async Task<(string Temp, string Problem)> MakeTrimmedCopy(string path, Probe before, TailInfo tail, TimeSpan timeout, CancellationToken ct)
         {
             var temp = path + Leftovers.TempSuffix;
-            BackupManager.TryDelete(temp);
             var keep = tail.VideoEnd - before.Start + Margin;
-            var cap = FfmpegArgs.ReadCap(new FileInfo(path).Length, before.Duration, MaxReadMBps?.Invoke() ?? 0);
-            var r = await Checker.WithTimeout(t => _ffmpeg.RunFfmpeg(FfmpegArgs.WithReadCap(TrimArgs(path, temp, keep), cap), t), timeout, ct).ConfigureAwait(false);
-            if (r != null && !r.Success && cap.Count > 0 && FfmpegArgs.ReadCapRefused(r.StdErr))
-            {
-                BackupManager.TryDelete(temp);
-                r = await Checker.WithTimeout(t => _ffmpeg.RunFfmpeg(TrimArgs(path, temp, keep), t), timeout, ct).ConfigureAwait(false);
-            }
-            if (r == null || !r.Success || !File.Exists(temp))
-            {
-                BackupManager.TryDelete(temp);
-                return (null, r == null ? "ffmpeg took too long" : "ffmpeg failed: " + Cut(r.StdErr));
-            }
+            var failed = await TrackCopy.Run(_ffmpeg, path, temp, before, OwnArgs(keep), MaxReadMBps?.Invoke() ?? 0, timeout, ct).ConfigureAwait(false);
+            if (failed != null) return (null, failed);
 
             var problem = await Verify(path, temp, before, keep, timeout, ct).ConfigureAwait(false);
             if (problem != null)
@@ -81,8 +69,8 @@ namespace Emby.MediaHealth.Core
         {
             var after = await _checker.ProbeFile(temp, timeout, ct).ConfigureAwait(false);
             if (after == null) return "ffprobe can't read the trimmed copy";
-            foreach (var type in new[] { "video", "audio", "subtitle", "attachment" })
-                if (after.Count(type) != before.Count(type)) return $"{type} track count changed ({before.Count(type)} -> {after.Count(type)})";
+            var tracks = TrackCopy.Compare(before, after, FfmpegArgs.MuxerFor(original));
+            if (tracks != null) return tracks;
             // The whole picture must still be there, and nothing much after it.
             if (after.Duration < keep - 1 || after.Duration > keep + 2)
                 return string.Format(CultureInfo.InvariantCulture, "its length is {0:F1}s, not the picture's {1:F1}s", after.Duration, keep);
@@ -96,7 +84,5 @@ namespace Emby.MediaHealth.Core
             if (b < expected * 0.8) return $"the trimmed copy is much smaller than expected ({a} -> {b} bytes)";
             return null;
         }
-
-        private static string Cut(string s) => s == null ? "" : s.Length > 300 ? s.Substring(0, 300) : s;
     }
 }

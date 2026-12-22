@@ -166,9 +166,11 @@ public class MediaRemoverTests : IDisposable
         List(state, fine, new Issue(Kinds.SarOdd, "shape"));
         Assert.Contains("nothing on the list calls for deleting it", MediaRemover.Remove(new[] { fine }, state, BackupMode.None, null, Root, null)[fine]);
         List(state, fine, new Issue(Kinds.Zeroed, "zeros"));
-        state.Restored.Add(fine);
-        Assert.Contains("restored from its backup", MediaRemover.Remove(new[] { fine }, state, BackupMode.None, null, Root, null)[fine]);
-        Assert.True(File.Exists(fine));
+        // A click overrides "restored": only the scheduled run leaves a restored file alone.
+        state.MarkRestored(fine);
+        Assert.Null(MediaRemover.Remove(new[] { fine }, state, BackupMode.None, null, Root, null)[fine]);
+        Assert.False(File.Exists(fine));
+        Assert.False(state.IsRestored(fine));
         Assert.False(MediaRemover.CanDelete(Kinds.SarOdd));
         Assert.False(MediaRemover.CanDelete(Kinds.Missing));
         Assert.True(MediaRemover.CanDelete(Kinds.Zeroed));

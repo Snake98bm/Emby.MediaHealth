@@ -91,7 +91,12 @@ public sealed class FfmpegTests : IDisposable
         Assert.Null(FixRunner.Restore(state, backup.BackupPath, new NullLog()));
         Assert.Equal(before, File.ReadAllBytes(path));
         Assert.True(state.IsRestored(path));
-        Assert.NotNull(await fixer.Fix(path, state, _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None));
+        fixer.Unattended = true;
+        Assert.Contains("restored from its backup", await fixer.Fix(path, state, _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None));
+        // A click still fixes it, and the mark is gone then.
+        fixer.Unattended = false;
+        Assert.Null(await fixer.Fix(path, state, _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None));
+        Assert.False(state.IsRestored(path));
     }
 
     [Fact]
@@ -171,7 +176,9 @@ public sealed class FfmpegTests : IDisposable
         // Restore puts the long file back, and it is then left alone.
         Assert.Null(FixRunner.Restore(state, backup.BackupPath, new NullLog()));
         Assert.Equal(before, File.ReadAllBytes(path));
-        Assert.NotNull(await Fixer().Fix(path, state, _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None));
+        var scheduled = Fixer();
+        scheduled.Unattended = true;
+        Assert.Contains("restored from its backup", await scheduled.Fix(path, state, _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None));
     }
 
     [Fact]
@@ -466,7 +473,7 @@ public sealed class FfmpegTests : IDisposable
         Assert.Empty(await _checker.Deep(path, probe, new FileInfo(path).Length, true, new CheckOptions { DeepLevel = 1 }, CancellationToken.None));
     }
 
-    private sealed class NullLog : ILogger
+    internal sealed class NullLog : ILogger
     {
         public void Info(string message, params object[] paramList) { }
         public void Error(string message, params object[] paramList) { }

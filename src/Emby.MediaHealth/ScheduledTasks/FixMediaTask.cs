@@ -165,7 +165,10 @@ namespace Emby.MediaHealth.ScheduledTasks
                 // Stopped from the page: what wasn't started is dropped (tick it again). When Emby itself is going
                 // down, the clicks stay saved and are taken up after the restart.
                 if (!cancellationToken.IsCancellationRequested || Plugin.StopAsked)
+                {
                     foreach (var f in fixes) plugin.FixDone(f.Key);
+                    foreach (var b in restores) plugin.RestoreDone(b);
+                }
             }
             return true;
         }
@@ -213,23 +216,47 @@ namespace Emby.MediaHealth.ScheduledTasks
             CancellationToken cancellationToken, IProgress<double> progress)
         {
             int ok = 0, failed = 0;
-            lock (plugin.StateGate)
+            plugin.RepairAfterCrash(state, line => log.Warn(line));
+            foreach (var b in restores)
             {
-                foreach (var b in restores)
+                if (cancellationToken.IsCancellationRequested) continue;
+                string video, why;
+                lock (plugin.StateGate) video = state.Backups.FirstOrDefault(x => string.Equals(x.BackupPath, b, StringComparison.OrdinalIgnoreCase))?.OriginalPath;
+                var claimed = false;
+                var alone = false;
+                try
                 {
-                    SetNow($"Restoring {b}");
-                    var why = FixRunner.Restore(state, b, log);
-                    if (why == null) ok++;
-                    else { failed++; log.Warn($"Not restored {b}: {why}"); }
+                    SetNow($"Waiting to restore {b}: another job is working on that file");
+                    // The scan may be fixing this very file: its rewrite is waited for, or it would put the fixed copy
+                    // over the restored one. The file first and then the one rewrite, as every fix does.
+                    claimed = video == null || await plugin.Claims.Take(video, TimeSpan.FromHours(4), cancellationToken).ConfigureAwait(false);
+                    if (!claimed) why = "another job is working on this file right now; try again when it is done";
+                    else
+                    {
+                        await plugin.RewriteGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        alone = true;
+                        SetNow($"Restoring {b}");
+                        why = FixRunner.Restore(state, b, log, plugin.StateGate);
+                        plugin.SaveState(state);
+                    }
                 }
-                if (restores.Count > 0) plugin.SaveState(state);
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { continue; }
+                catch (Exception ex) { why = ex.Message; }
+                finally
+                {
+                    if (alone) plugin.RewriteGate.Release();
+                    if (claimed && video != null) plugin.Claims.Release(video);
+                }
+                plugin.RestoreDone(b);
+                if (why == null) ok++;
+                else { failed++; log.Warn($"Not restored {b}: {why}"); }
             }
 
             var checker = new Checker(FfmpegRunner.FromEmby(_ffmpeg), _json);
             var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
             Func<int> cap = () => plugin.Configuration.LimitFixSpeed ? plugin.ReadCapMBps() : 0;
             var runner = new FixRunner(checker, new SarFixer(ffmpeg, checker) { MaxReadMBps = cap }, log, new TailTrimmer(ffmpeg, checker) { MaxReadMBps = cap })
-            { SilentBelowDb = plugin.Configuration.SilentBelowDb, Gate = plugin.StateGate };
+            { SilentBelowDb = plugin.Configuration.SilentBelowDb, Gate = plugin.StateGate, Other = plugin.OtherPlugins, LibraryFolders = LibraryFolders };
             var n = 0;
             // Episode renames first, all together: a season's numbers shift along, so they are one piece of work.
             var episodes = fixes.Where(f => f.Value.HasFlag(FixWhat.Episode)).Select(f => f.Key).ToList();
@@ -240,7 +267,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                     await plugin.Claims.GiveUpUnder(folder, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
                 lock (plugin.StateGate)
                 {
-                    foreach (var result in FixEpisodes(episodes, state, log))
+                    foreach (var result in FixEpisodes(plugin, episodes, state, log))
                     {
                         if (result.Value == null) ok++;
                         else { failed++; log.Warn($"Not renamed {result.Key}: {result.Value}"); }
@@ -255,6 +282,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             {
                 SetNow($"Deleting {deletes.Count} ticked file{(deletes.Count == 1 ? "" : "s")}");
                 var mine = new List<string>();
+                var prepared = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 try
                 {
                     foreach (var path in deletes)
@@ -262,10 +290,18 @@ namespace Emby.MediaHealth.ScheduledTasks
                         if (await plugin.Claims.Take(path, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false)) mine.Add(path);
                         else { failed++; log.Warn($"Not deleted {path}: another job is working on this file right now; try again when it is done"); }
                     }
-                    lock (plugin.StateGate) DeleteFiles(plugin, state, mine, log, ref ok, ref failed);
+                    var ready = mine;
+                    if (plugin.Backups == BackupMode.BackupFolder)
+                    {
+                        var no = PrepareDeletes(plugin, state, mine, prepared);
+                        foreach (var x in no) { failed++; log.Warn($"Not deleted {x.Key}: {x.Value}"); }
+                        ready = mine.Where(p => !no.ContainsKey(p)).ToList();
+                    }
+                    lock (plugin.StateGate) DeleteFiles(plugin, state, ready, log, ref ok, ref failed, prepared);
                 }
                 finally
                 {
+                    foreach (var copy in prepared.Values) BackupManager.TryDelete(copy);
                     foreach (var path in mine) plugin.Claims.Release(path);
                 }
             }
@@ -329,7 +365,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                         if (fix.Value.HasFlag(FixWhat.Nfo))
                         lock (plugin.StateGate)
                         {
-                            var (removed, problem) = NfoFixer.Fix(path, state, plugin.Backups, plugin.Configuration.BackupFolder, log);
+                            var (removed, problem) = FixNfo(plugin, path, state, log);
                             if (removed.Count == 0) why = problem;
                             else if (problem != null) log.Warn($"Not removed: {problem}");
                             foreach (var nfo in removed) WriteNewNfo(path, nfo, log);
@@ -381,7 +417,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                 progress?.Report(100.0 * ++n / fixes.Count);
             }
             plugin.SaveState(state);
-            var left = fixes.Count - (ok + failed - restores.Count);
+            var left = fixes.Count + restores.Count - (ok + failed);
             FixMediaTask.LastResult = $"{DateTime.Now:d MMM HH:mm}: {ok} done, {failed} not done"
                          + (cancellationToken.IsCancellationRequested && left > 0 ? $", stopped with {left} not started (tick them again to fix them)" : "")
                          + (failed > 0 ? $" (see log {log.FileName})" : "") + ".";
@@ -414,8 +450,57 @@ namespace Emby.MediaHealth.ScheduledTasks
             return true;
         }
 
-        private void DeleteFiles(Plugin plugin, HealthState state, List<string> deletes, ILogger log, ref int ok, ref int failed)
+        private List<string> LibraryFolders() => CheckMediaTask.LibraryFolders(_library);
+
+        /// <summary>Why nothing can be backed up right now (the backup folder setting, or its share), or null.</summary>
+        private string BackupProblem(Plugin plugin, HealthState state) =>
+            BackupPaths.Problem(state, plugin.Backups, plugin.Configuration.BackupFolder, LibraryFolders());
+
+        private (List<string> Removed, string Problem) FixNfo(Plugin plugin, string path, HealthState state, ILogger log)
         {
+            var folder = BackupProblem(plugin, state);
+            return folder != null ? (new List<string>(), folder) : NfoFixer.Fix(path, state, plugin.Backups, plugin.Configuration.BackupFolder, log);
+        }
+
+        /// <summary>
+        /// Copies the files to be deleted into the backup folder, before the list of results is held for the deletes: a
+        /// whole film takes minutes, and the page would stand still for as long.
+        /// </summary>
+        /// <returns>The files that couldn't be copied, and why: those are not deleted.</returns>
+        private Dictionary<string, string> PrepareDeletes(Plugin plugin, HealthState state, List<string> paths, Dictionary<string, string> prepared)
+        {
+            var no = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            List<string> may;
+            var folder = plugin.Configuration.BackupFolder;
+            lock (plugin.StateGate)
+            {
+                if (BackupProblem(plugin, state) != null) return no;
+                may = paths.Where(p => MediaRemover.WhyNot(p, paths, state) == null
+                    && (!state.Results.TryGetValue(p, out var r) || FixRunner.ChangedSince(r.Stamp, p) == null)).ToList();
+            }
+            foreach (var path in may)
+            {
+                try
+                {
+                    var room = FreeSpace.Problem(new System.IO.FileInfo(path).Length, null, true, FreeSpace.Available(folder), false);
+                    if (room != null) no[path] = room;
+                    else prepared[path] = BackupManager.PrepareCopy(path, folder);
+                }
+                catch (Exception ex) { no[path] = "it couldn't be copied to the backup folder: " + ex.Message; }
+            }
+            return no;
+        }
+
+        private void DeleteFiles(Plugin plugin, HealthState state, List<string> deletes, ILogger log, ref int ok, ref int failed,
+            Dictionary<string, string> prepared = null)
+        {
+            var folder = BackupProblem(plugin, state);
+            if (folder != null)
+            {
+                failed += deletes.Count;
+                foreach (var p in deletes) log.Warn($"Not deleted {p}: {folder}");
+                return;
+            }
             var changed = deletes.Where(p => Replaced(plugin, state, p, log)).ToList();
             failed += changed.Count;
             deletes = deletes.Except(changed, StringComparer.OrdinalIgnoreCase).ToList();
@@ -426,7 +511,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             // Without the list of library folders no folder is removed at all.
             Func<string, bool> isRoot = dir => roots == null || roots.Contains(dir.TrimEnd('\\', '/'), StringComparer.OrdinalIgnoreCase);
             var gone = 0;
-            foreach (var result in MediaRemover.Remove(deletes, state, plugin.Backups, plugin.Configuration.BackupFolder, isRoot, log))
+            foreach (var result in MediaRemover.Remove(deletes, state, plugin.Backups, plugin.Configuration.BackupFolder, isRoot, log, prepared, p => _library.FindByPath(p, false) is Episode))
             {
                 if (result.Value == null) { ok++; gone++; }
                 else { failed++; log.Warn($"Not deleted {result.Key}: {result.Value}"); }
@@ -479,7 +564,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                     var episodes = taken.Where(f => f.Value.HasFlag(FixWhat.Episode)).Select(f => f.Key).ToList();
                     if (episodes.Count > 0)
                     {
-                        foreach (var result in FixEpisodes(episodes, state, log))
+                        foreach (var result in FixEpisodes(plugin, episodes, state, log))
                         {
                             if (result.Value == null) ok++;
                             else { failed++; log.Warn($"Not renamed {result.Key}: {result.Value}"); }
@@ -495,7 +580,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                         {
                             if (fix.Value.HasFlag(FixWhat.Nfo))
                             {
-                                var (removed, problem) = NfoFixer.Fix(fix.Key, state, plugin.Backups, plugin.Configuration.BackupFolder, log);
+                                var (removed, problem) = FixNfo(plugin, fix.Key, state, log);
                                 if (removed.Count == 0) why = problem;
                                 else if (problem != null) log.Warn($"Not removed: {problem}");
                                 foreach (var nfo in removed) WriteNewNfo(fix.Key, nfo, log);
@@ -606,6 +691,9 @@ namespace Emby.MediaHealth.ScheduledTasks
             if (state.Results.TryGetValue(path, out var still)) old = still;
             r.Name = old.Name;
             r.ItemId = old.ItemId;
+            CopyCheck.KeepFirst(old, r);
+            var copy = cfg.KeepChecksums ? CopyCheck.Judge(path, r, state.Results, state.Departed ?? new List<DepartedFile>()) : null;
+            if (copy != null) r.Issues.Insert(0, copy);
             r.Issues.AddRange(old.Issues.Where(i => CheckMediaTask.EmbySide.Contains(i.Kind) || i.Kind == Kinds.DuplicateEpisode));
             state.Results[path] = r;
             var found = r.Issues.Where(i => !CheckMediaTask.EmbySide.Contains(i.Kind) && i.Kind != Kinds.DuplicateEpisode).ToList();
@@ -622,13 +710,16 @@ namespace Emby.MediaHealth.ScheduledTasks
         /// in the file name. Asked of Emby again here: the list on the page can be minutes old.
         /// </summary>
         /// <returns>Each path with null when renamed, else why not.</returns>
-        private Dictionary<string, string> FixEpisodes(List<string> paths, HealthState state, ILogger log)
+        private Dictionary<string, string> FixEpisodes(Plugin plugin, List<string> paths, HealthState state, ILogger log)
         {
             var results = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var wants = new List<EpisodeRenamer.Want>();
+            foreach (var line in EpisodeRenamer.Repair(state, plugin.Backups, plugin.Configuration.BackupFolder)) log.Warn(line);
+            // (The numbers in a .nfo are changed too, with a backup.)
+            var folder = BackupProblem(plugin, state);
+            if (folder != null) return paths.ToDictionary(p => p, _ => folder, StringComparer.OrdinalIgnoreCase);
             foreach (var path in paths)
             {
-                if (state.IsRestored(path)) { results[path] = "it was restored from its backup, so it is left as it is"; continue; }
                 if (!(_library.FindByPath(path, false) is Episode ep)) { results[path] = "Emby has no episode for it; scan the library first"; continue; }
                 if (ep.IndexNumber == null || ep.ParentIndexNumber == null) { results[path] = "Emby has no season and episode number for it"; continue; }
                 if (!Episodes.Judge(path, ep.ParentIndexNumber, ep.IndexNumber, ep.IndexNumberEnd, ep.Name).Any(i => i.Kind == Kinds.EpisodeRenumbered))
@@ -640,7 +731,11 @@ namespace Emby.MediaHealth.ScheduledTasks
             }
             if (wants.Count == 0) return results;
 
-            var done = EpisodeRenamer.Rename(wants);
+            var done = EpisodeRenamer.Rename(wants, plugin.Backups, plugin.Configuration.BackupFolder, journal =>
+            {
+                if (!state.Renaming.Contains(journal)) state.Renaming.Add(journal);
+                plugin.SaveState(state);
+            });
             foreach (var problem in done.Problems) results[problem.Key] = problem.Value;
             foreach (var want in wants)
             {
@@ -652,11 +747,18 @@ namespace Emby.MediaHealth.ScheduledTasks
                          + (others.Count > 0 ? "; with it: " + string.Join(", ", others) : "") + ". To undo, rename it back.");
             }
             foreach (var nfo in done.NfoUpdated) log.Info($"Set the season and episode numbers in \"{nfo}\" to the new ones");
-            if (done.Renamed.Count == 0) return results;
+            // Why a file wasn't renamed goes on its row, so the page says it without opening the log.
+            foreach (var r in results.Where(x => x.Value != null))
+                if (state.Results.TryGetValue(r.Key, out var record))
+                    foreach (var i in record.Issues.Where(i => i.Kind == Kinds.EpisodeRenumbered))
+                        i.Again = $"Not renamed {DateTime.Now:d MMM HH:mm}: {r.Value}.";
+            if (done.Renamed.Count == 0) { done.Record(state); return results; }
 
             var moved = new YearFixer.Renamed { Paths = new Dictionary<string, string>(done.Renamed, StringComparer.OrdinalIgnoreCase) };
             YearFixer.Remap(state, moved, Kinds.EpisodeRenumbered, Kinds.DuplicateEpisode);
-            Plugin.Instance?.NoteRename(moved);
+            done.Record(state);
+            plugin.SaveState(state);
+            plugin.NoteRename(moved);
             try { _library.QueueLibraryScan(); }
             catch (Exception ex) { log.Warn($"Emby couldn't be asked to scan the library ({ex.Message}): run Scan Library Files so it finds the new names."); }
             return results;
@@ -669,7 +771,6 @@ namespace Emby.MediaHealth.ScheduledTasks
         /// <returns>null when renamed, else why not.</returns>
         private string FixName(string path, HealthState state, ILogger log, bool title)
         {
-            if (state.IsRestored(path)) return "it was restored from its backup, so it is left as it is";
             var item = _library.FindByPath(path, false);
             if (item == null) return "Emby has no item for it; scan the library first";
             var named = item is Episode ep ? (BaseItem)ep.Series : item;
