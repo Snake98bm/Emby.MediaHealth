@@ -652,6 +652,11 @@ namespace Emby.MediaHealth.ScheduledTasks
                          + (others.Count > 0 ? "; with it: " + string.Join(", ", others) : "") + ". To undo, rename it back.");
             }
             foreach (var nfo in done.NfoUpdated) log.Info($"Set the season and episode numbers in \"{nfo}\" to the new ones");
+            // Why a file wasn't renamed goes on its row, so the page says it without opening the log.
+            foreach (var r in results.Where(x => x.Value != null))
+                if (state.Results.TryGetValue(r.Key, out var record))
+                    foreach (var i in record.Issues.Where(i => i.Kind == Kinds.EpisodeRenumbered))
+                        i.Again = $"Not renamed {DateTime.Now:d MMM HH:mm}: {r.Value}.";
             if (done.Renamed.Count == 0) return results;
 
             var moved = new YearFixer.Renamed { Paths = new Dictionary<string, string>(done.Renamed, StringComparer.OrdinalIgnoreCase) };

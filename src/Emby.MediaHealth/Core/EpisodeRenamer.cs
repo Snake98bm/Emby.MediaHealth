@@ -107,6 +107,7 @@ namespace Emby.MediaHealth.Core
 
             // A number that belongs to a file that stays where it is can't be taken. Leaving one file out can block the
             // next in the chain, so this goes round until nothing more drops out.
+            var refused = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (var changed = true; changed;)
             {
                 changed = false;
@@ -116,7 +117,12 @@ namespace Emby.MediaHealth.Core
                     var holder = videos.FirstOrDefault(v => !plan.ContainsKey(v) && !string.Equals(v, p.Key, StringComparison.OrdinalIgnoreCase)
                         && Episodes.FromFileName(v) is FileEpisode other && Overlaps(other, w.Season, w.First, Math.Max(w.First, w.Last)));
                     if (holder == null) continue;
-                    outcome.Problems[w.Path] = $"the number it needs ({Episodes.Tag(w.Season, w.First, Math.Max(w.First, w.Last))}) belongs to \"{holder}\", which isn't being renamed. If the two are the same episode, keep one; otherwise tick that file too";
+                    var needs = Episodes.Tag(w.Season, w.First, Math.Max(w.First, w.Last));
+                    outcome.Problems[w.Path] = refused.Contains(holder)
+                        // The file in the way was ticked too, but couldn't move itself: its own line says why.
+                        ? $"the number it needs ({needs}) is still held by \"{holder}\", which was ticked too but couldn't be renamed itself (see that file's line). Sort that one out first and this one follows"
+                        : $"the number it needs ({needs}) belongs to \"{holder}\", which isn't being renamed. If the two are the same episode, keep one; if Emby has the wrong number for that file, fix it in Emby first";
+                    refused.Add(p.Key);
                     plan.Remove(p.Key);
                     changed = true;
                 }
