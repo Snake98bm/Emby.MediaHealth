@@ -743,6 +743,7 @@ namespace Emby.MediaHealth
                         : g.Key == Kinds.TitleMismatch ? "Rename ticked folders to Emby's title"
                         : g.Key == Kinds.EpisodeRenumbered ? "Rename ticked files to Emby's episode number"
                         : g.Key == Kinds.DuplicateEpisode ? "Delete ticked files (the other copy stays)"
+                        : Kinds.IsNfoFile(g.Key) || g.Key == Kinds.ShowNfoBroken ? "Replace the ticked .nfo files (videos are not touched)"
                         : MediaRemover.CanDelete(g.Key) ? "Delete ticked files" : "Fix ticked files",
                     Confirm = MediaRemover.CanDelete(g.Key) ? "Delete the ticked files?" : null,
                     Items = g.OrderBy(x => x.Path, StringComparer.OrdinalIgnoreCase).Select(x => new FindingDto

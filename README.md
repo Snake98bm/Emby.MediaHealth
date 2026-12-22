@@ -187,6 +187,10 @@ Two fixes that were refused by their own after-check (forum report):
 - **Pixel shape on MP4**: frame sizes like 1916x1036 came out a hair off square again (28801:28800, 32767:32766) and the fixed copy was thrown away. ffmpeg's `-aspect` option rounds the shape to numbers up to 255. The fix now leaves that option out when it can't carry the shape exactly, and tries the other way before giving up.
 - **Silent end trim**: "its picture ends at 0.0s" on a copy that was fine. When no picture was found in the copy's last half minute (another track keeps the file long, or cover art is listed as the first video), that was taken for no picture at all. The last picture is now looked for, and cover art is never taken for the film's video in any test.
 
+## 0.6.1
+
+- **Clearer wording on the .nfo groups.** The button now reads "Replace the ticked .nfo files (videos are not touched)" and the text says it is the small .nfo text file that is removed, not the video.
+
 ## 0.6.0
 
 - **Job queues.** The scan, the deep check, re-checks ("Check if playable", "Check ticked again") and fixes each have a queue of their own and work beside each other. A click no longer stops the scan in the middle of a file, and a long deep check no longer holds up normal checking: the scan reads a file without it and hands the file to the deep check queue.
