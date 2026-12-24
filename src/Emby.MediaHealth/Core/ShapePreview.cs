@@ -29,11 +29,11 @@ namespace Emby.MediaHealth.Core
         public static double SecondsAt(int spot, double duration) =>
             Math.Max(0, duration) * (0.15 * Math.Min(Spots, Math.Max(1, spot)));
 
-        /// <summary>One picture at <paramref name="seconds"/> (the most typical of the next 24, which steps past a black or fading one), as stored (no stretch), at most 640 across, as a JPEG on stdout.</summary>
+        /// <summary>One picture at <paramref name="seconds"/> (the most typical of the next 24, which steps past a black or fading one), as stored (no stretch), at most 1280 across, as a JPEG on stdout.</summary>
         public static IList<string> FrameArgs(string path, double seconds) => new List<string>
         {
             "-v", "error", "-nostdin", "-ss", seconds.ToString("0.###", CultureInfo.InvariantCulture), "-i", path,
-            "-map", "0:V:0", "-frames:v", "1", "-vf", "thumbnail=24,scale='min(640,iw)':-2,setsar=1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"
+            "-map", "0:V:0", "-frames:v", "1", "-vf", "thumbnail=24,scale='min(1280,iw)':-2,setsar=1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"
         };
     }
 }

@@ -153,8 +153,41 @@ define(['loading'], function (loading) {
             var box = h('div', { class: 'mh-shapes' });
             // Which moment is shown, and the pictures already fetched: { spot: 1, got: { 1: promise } }.
             function state() { return shapePreviews[f.Path]; }
+            // The large view: one dark layer over the whole window, shared by all rows; Esc, the X or a click beside
+            // the pictures closes it.
+            function layer(make) {
+                var l = document.getElementById('mhShapeLayer');
+                if (!l && make) {
+                    l = h('div', { id: 'mhShapeLayer', class: 'mh-shapelayer' });
+                    document.body.appendChild(l);
+                }
+                return l;
+            }
+            function small() {
+                var st = state();
+                if (st) st.big = false;
+                var l = layer(false);
+                if (l) l.parentNode.removeChild(l);
+                document.removeEventListener('keydown', onKey);
+                if (st) load();
+            }
+            function onKey(e) { if (e.key === 'Escape') small(); }
             function show(p) {
+                var big = !!(state() && state().big);
+                var into = box;
                 box.innerHTML = '';
+                if (big) {
+                    var l = layer(true);
+                    l.innerHTML = '';
+                    l.onclick = function (e) { if (e.target === l) small(); };
+                    document.removeEventListener('keydown', onKey);
+                    document.addEventListener('keydown', onKey);
+                    into = h('div', { class: 'mh-shapebig' });
+                    into.appendChild(h('button', { type: 'button', class: 'mh-btn mh-small mh-shapeclose', text: '✕ Close', onclick: small }));
+                    into.appendChild(h('div', { style: 'font-weight:600;word-break:break-all', text: String(f.Path || '').split(/[\\/]/).pop() }));
+                    l.appendChild(into);
+                    box.appendChild(h('div', { class: 'mh-help', text: 'Shown large.' }));
+                }
                 var spots = p.Spots || 1, spot = p.Spot || 1;
                 function step(by) { state().spot = (spot - 1 + by + spots) % spots + 1; load(); }
                 var nav = h('div', { class: 'mh-shapenav' }, [
@@ -162,12 +195,23 @@ define(['loading'], function (loading) {
                     h('span', { text: 'Picture ' + spot + ' of ' + spots + (p.At ? ' (at ' + p.At + ')' : '') }),
                     h('button', { type: 'button', class: 'mh-btn mh-small', text: '▶', title: 'The next moment', onclick: function () { step(1); } })
                 ]);
-                if (!p.Jpeg) { if (p.Spots) box.appendChild(nav); box.appendChild(h('div', { class: 'mh-help', text: p.Note || 'No picture could be read.' })); return; }
-                var high = 150, src = 'data:image/jpeg;base64,' + p.Jpeg;
+                if (!p.Jpeg) { if (p.Spots) into.appendChild(nav); into.appendChild(h('div', { class: 'mh-help', text: p.Note || 'No picture could be read.' })); return; }
+                var src = 'data:image/jpeg;base64,' + p.Jpeg;
+                // Small: 150 high. Large: as high as fits with every shape side by side in one row.
+                var high = 150;
+                var wide = p.Now + (p.Options || []).reduce(function (sum, o) { return sum + o.Shape; }, 0);
+                var gaps = 16 * (p.Options || []).length + 80;
+                // Small: all shapes in one row where the column is wide enough for them at 100 high or more.
+                var room = box.clientWidth || 0;
+                if (!big && room > 0) high = Math.max(100, Math.min(150, Math.floor((room - 16 * (p.Options || []).length) / wide)));
+                if (big) {
+                    high = Math.max(150, Math.floor(Math.min(window.innerHeight - 260, (window.innerWidth - gaps) / wide)));
+                }
+                else nav.appendChild(h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Make big', title: 'Shows the pictures as large as the window allows', onclick: function () { state().big = true; load(); } }));
                 var name = String(f.Path || '').split(/[\\/]/).pop();
                 function figure(label, shape, action) {
                     var parts = [
-                        h('img', { src: src, alt: label, style: 'display:block;height:' + high + 'px;width:' + Math.round(high * shape) + 'px' }),
+                        h('img', { src: src, alt: label, title: big ? '' : 'Click to make it big', style: 'display:block;height:' + high + 'px;width:' + Math.round(high * shape) + 'px' + (big ? '' : ';cursor:zoom-in'), onclick: big ? null : function () { state().big = true; load(); } }),
                         h('div', { class: 'mh-help', text: label })
                     ];
                     if (action) parts.push(h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Set to ' + action.Label, title: 'Writes a copy shown at this shape (no re-encode), checks it, and keeps the original as a backup', onclick: function () {
@@ -178,24 +222,25 @@ define(['loading'], function (loading) {
                 }
                 var row = [figure('As it plays now (' + p.Width + '×' + p.Height + ', ' + p.Now.toFixed(2) + ':1)', p.Now, null)];
                 (p.Options || []).forEach(function (o) { row.push(figure('At ' + o.Label + ' (' + o.Shape.toFixed(2) + ':1)', o.Shape, o.Action ? o : null)); });
-                box.appendChild(nav);
-                box.appendChild(h('div', { class: 'mh-shaperow' }, row));
-                box.appendChild(h('div', { class: 'mh-help', text: 'Pick the one where faces and round things look right. The arrows show other moments of the film.' + (p.Note ? ' ' + p.Note : '') }));
+                into.appendChild(nav);
+                into.appendChild(h('div', { class: 'mh-shaperow' + (big ? ' mh-shaperow-big' : '') }, row));
+                into.appendChild(h('div', { class: 'mh-help', text: 'Pick the one where faces and round things look right. The arrows show other moments of the film.' + (p.Note ? ' ' + p.Note : '') }));
             }
             function load() {
                 var st = state(), spot = st.spot;
                 if (!st.got[spot]) {
                     if (!box.firstChild) box.textContent = 'Reading a picture from the file…';
-                    else box.style.opacity = '.5';
+                    else { box.style.opacity = '.5'; var busy = layer(false); if (busy) busy.style.opacity = '.85'; }
                     st.got[spot] = getJson('MediaHealth/ShapePreview', { Path: f.Path, Spot: spot });
                 }
                 st.got[spot].then(function (p) {
                     box.style.opacity = '';
+                    var busy = layer(false); if (busy) busy.style.opacity = '';
                     if (state() === st && st.spot === spot) show(p);
                 }, function () { box.style.opacity = ''; delete st.got[spot]; if (state() === st) box.textContent = 'Could not read it.'; });
             }
             var button = h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Compare shapes side by side', onclick: function () {
-                if (state()) { delete shapePreviews[f.Path]; box.innerHTML = ''; return; }
+                if (state()) { small(); delete shapePreviews[f.Path]; box.innerHTML = ''; return; }
                 shapePreviews[f.Path] = { spot: 1, got: {} };
                 load();
             } });
@@ -714,6 +759,6 @@ define(['loading'], function (loading) {
         el('mhUpdateInstall').addEventListener('click', function () { post('MediaHealth/Update', { Install: true }).then(drawUpdate); });
 
         view.addEventListener('viewshow', function () { loadSettings(); refresh(); loadUpdate(); });
-        view.addEventListener('viewhide', function () { clearTimeout(timer); clearTimeout(updateTimer); });
+        view.addEventListener('viewhide', function () { clearTimeout(timer); clearTimeout(updateTimer); var l = document.getElementById('mhShapeLayer'); if (l) l.parentNode.removeChild(l); Object.keys(shapePreviews).forEach(function (k) { shapePreviews[k].big = false; }); });
     };
 });
