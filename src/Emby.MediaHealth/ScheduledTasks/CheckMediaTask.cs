@@ -688,7 +688,7 @@ namespace Emby.MediaHealth.ScheduledTasks
         /// <summary>The findings that come from what Emby says about the file, not from the file itself.</summary>
         internal static readonly HashSet<string> EmbySide = new HashSet<string>
         {
-            Kinds.YearMismatch, Kinds.TitleMismatch, Kinds.EpisodeMismatch, Kinds.EpisodeRenumbered, Kinds.EpisodeUnnumbered, Kinds.SeasonFolderMismatch
+            Kinds.YearMismatch, Kinds.TitleMismatch, Kinds.EpisodeMismatch, Kinds.EpisodeRenumbered, Kinds.EpisodeUnnumbered, Kinds.SeasonFolderMismatch, Kinds.SpedUp25
         };
 
         private static void Copy(Issue from, Issue to)
@@ -781,7 +781,24 @@ namespace Emby.MediaHealth.ScheduledTasks
             if (title != null) found.Add(title);
             if (item is Episode episode)
                 found.AddRange(Episodes.Judge(item.Path, episode.ParentIndexNumber, episode.IndexNumber, episode.IndexNumberEnd, episode.Name));
+            var fast = SpedUp(item);
+            if (fast != null) found.Add(fast);
             return found;
+        }
+
+        /// <summary>A 25 fps copy of a title made where 24 is the speed: a note, from what Emby knows about the item.</summary>
+        private static Issue SpedUp(BaseItem item)
+        {
+            try
+            {
+                var video = item.GetMediaStreams()?.FirstOrDefault(m => m.Type == MediaBrowser.Model.Entities.MediaStreamType.Video);
+                if (video == null) return null;
+                double? fps = video.RealFrameRate ?? video.AverageFrameRate;
+                var made = item is Episode ep ? ep.Series?.ProductionLocations : item.ProductionLocations;
+                var seconds = item.RunTimeTicks.HasValue ? TimeSpan.FromTicks(item.RunTimeTicks.Value).TotalSeconds : 0;
+                return SpeedUp.Judge(fps, made, seconds);
+            }
+            catch (Exception) { return null; }
         }
 
         private static long SizeOf(BaseItem item)

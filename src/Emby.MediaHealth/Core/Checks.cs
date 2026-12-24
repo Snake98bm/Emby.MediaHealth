@@ -81,6 +81,7 @@ namespace Emby.MediaHealth.Core
         public const string DuplicateEpisode = "duplicate_episode";
         public const string VeryShort = "very_short";
         public const string LowBitrate = "low_bitrate";
+        public const string SpedUp25 = "sped_up_25";
 
         public static readonly IReadOnlyList<(string Kind, string Title, string Fix)> All = new[]
         {
@@ -134,6 +135,8 @@ namespace Emby.MediaHealth.Core
                 "Two files Emby has as the same episode, with the same picture size and no version word (Remastered, 1080p...) to tell them apart. Each line says which copy looks like the higher quality one. Look at both and keep what you want; a short one is usually a leftover sample. Nothing is deleted unless you tick a file and press the button. If both should stay, mark it as fine."),
             (VeryShort, "Very short", "Likely a sample or a partial file. Replace it."),
             (LowBitrate, "Very low bitrate", "Poor quality or partial. Consider replacing it."),
+            (SpedUp25, "Probably sped up to 25 pictures a second (plays 4% fast)",
+                "A title shot at 24 pictures a second that was converted for European TV by simply playing it faster: it runs about 4% short and voices and music sound a little higher. This is a note, not damage, and it is a guess from the frame rate and where Emby says the title was made. Nothing is fixed here, because slowing it back down means re-encoding the sound. If it bothers you, replace the file with a 24 (23.976) copy; otherwise mark it as fine."),
             (TestTimeout, "A play test ran out of time (not a sign of damage)", "Nothing needed: the file or the disk was slow. It is tested again at the next check."),
         };
 
@@ -177,7 +180,7 @@ namespace Emby.MediaHealth.Core
                 case YearMismatch: case TitleMismatch: case NfoBroken: case NfoEmpty: case ShowNfoBroken: case EpisodeMismatch: case EpisodeRenumbered:
                 case EpisodeUnnumbered: case SeasonFolderMismatch: case DuplicateEpisode: return "labeled";
                 case SarMismatch: case SarOdd: case DarOdd: case Looks3D: case AudioTailSilent: case AudioTailSound: return "picture";
-                case VeryShort: case LowBitrate: return "quality";
+                case VeryShort: case LowBitrate: case SpedUp25: return "quality";
                 case TestTimeout: case DeepTimeout: return "unfinished";
                 default: return "damaged";
             }
@@ -515,8 +518,32 @@ namespace Emby.MediaHealth.Core
             return frames;
         }
 
-        public static List<string> RealErrors(string stderr) =>
-            (stderr ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !Benign.IsMatch(l)).Take(5).ToList();
+        /// <summary>
+        /// An old file's sound track that starts in the middle of a frame (MP3) or without its first packet (Vorbis):
+        /// the decoder says so once or twice and then plays. Not a picture error.
+        /// </summary>
+        public static readonly Regex AudioStartNoise = new Regex(@"Header missing|Not a Vorbis I audio packet", RegexOptions.Compiled);
+
+        /// <summary>What older ffmpeg adds on the line after such a packet. It names no codec, so it only counts as noise right after one.</summary>
+        public static readonly Regex DecodeFollowUp = new Regex(@"^Error while decoding stream #\d+:\d+: Invalid data found", RegexOptions.Compiled);
+
+        public static List<string> RealErrors(string stderr)
+        {
+            var real = new List<string>();
+            var afterAudioNoise = false;
+            foreach (var raw in (stderr ?? "").Split('\n'))
+            {
+                var l = raw.Trim();
+                if (l.Length == 0) continue;
+                if (AudioStartNoise.IsMatch(l)) { afterAudioNoise = true; continue; }
+                var followUp = afterAudioNoise && DecodeFollowUp.IsMatch(l);
+                afterAudioNoise = false;
+                if (followUp || Benign.IsMatch(l)) continue;
+                real.Add(l);
+                if (real.Count == 5) break;
+            }
+            return real;
+        }
 
         /// <param name="atEnd">The test of the last seconds: no frames there means the end is missing.</param>
         public static Issue Judge(bool atEnd, int exitCode, string progress, string stderr)

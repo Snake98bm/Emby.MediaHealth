@@ -60,6 +60,38 @@ public class ChecksTests
     }
 
     [Fact]
+    public void Old_vorbis_sound_that_skips_its_first_packets_is_not_a_picture_error()
+    {
+        // Forum report, Dec 2026: 43 old files that play, all listed with these three lines (ffmpeg 5 wording).
+        var noise = "[vorbis @ 000001513d99fc00] Not a Vorbis I audio packet.\n[vorbis @ 000001513d9f4200] Not a Vorbis I audio packet.\nError while decoding stream #0:1: Invalid data found when processing input";
+        Assert.Null(Decode.Judge(false, 0, "frame=150\n", noise));
+        // The follow-up line by itself names no codec: it still counts.
+        var alone = string.Join("\n", Enumerable.Repeat("Error while decoding stream #0:0: Invalid data found when processing input", 3));
+        Assert.Equal(Kinds.DecodeErrors, Decode.Judge(false, 0, "frame=150\n", alone).Kind);
+        // No picture at all is still a finding, whatever the sound said.
+        Assert.Equal(Kinds.DecodeStart, Decode.Judge(false, 0, "frame=0\n", noise).Kind);
+    }
+
+    [Fact]
+    public void A_25_fps_copy_of_a_title_made_at_24_is_noted_and_others_are_left_alone()
+    {
+        var us = new[] { "United States of America" };
+        var note = SpeedUp.Judge(25, us, 7217);
+        Assert.Equal(Kinds.SpedUp25, note.Kind);
+        Assert.Contains("5:0", note.Detail);   // about five minutes shorter on a two-hour film
+        Assert.NotNull(SpeedUp.Judge(50, new[] { "Canada", "Japan" }, 1300));
+        // Its own speed, a British or co-produced title, or no country known: nothing is said.
+        Assert.Null(SpeedUp.Judge(23.976, us, 7217));
+        Assert.Null(SpeedUp.Judge(29.97, us, 7217));
+        Assert.Null(SpeedUp.Judge(25, new[] { "United Kingdom" }, 3000));
+        Assert.Null(SpeedUp.Judge(25, new[] { "United States of America", "United Kingdom" }, 3000));
+        Assert.Null(SpeedUp.Judge(25, new string[0], 3000));
+        Assert.Null(SpeedUp.Judge(null, us, 3000));
+        Assert.Equal("quality", Kinds.Category(Kinds.SpedUp25));
+        Assert.False(MediaRemover.CanDelete(Kinds.SpedUp25));
+    }
+
+    [Fact]
     public void Old_avi_mp3_packet_errors_are_not_picture_errors()
     {
         // Fun and Fancy Free, Make Mine Music, Barnyard 2 in the scan.

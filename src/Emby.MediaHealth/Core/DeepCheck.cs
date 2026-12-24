@@ -49,7 +49,7 @@ namespace Emby.MediaHealth.Core
         // Not damage: repeats, the plugin's own "lines left out" mark, notes about extra data, and old AVIs whose MP3
         // sound starts mid-frame or whose first picture is no keyframe (they play).
         private static readonly Regex Noise = new Regex(
-            @"Last message repeated|SEI type|Application provided invalid|Header missing|first frame is no keyframe|" +
+            @"Last message repeated|SEI type|Application provided invalid|Header missing|Not a Vorbis I audio packet|first frame is no keyframe|" +
             @"aist#[^\]]*\] Error submitting packet to decoder|" + ErrorText.LeftOutMark,
             RegexOptions.Compiled);
 

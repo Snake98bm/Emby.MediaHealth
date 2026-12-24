@@ -107,21 +107,27 @@ namespace Emby.MediaHealth.Core
 
         /// <summary>
         /// Which one-time re-checks this list has had. 1 (0.2.21): files listed as "won't play at the start" or as 3D
-        /// are read again, because recordings were listed wrongly.
+        /// are read again, because recordings were listed wrongly. 2 (0.6.2): files listed for Vorbis sound noise.
         /// </summary>
         public int RecheckLevel { get; set; }
 
         /// <summary>Marks for another read the files whose findings an older version may have got wrong. Returns how many.</summary>
         public int ApplyRechecks()
         {
-            if (RecheckLevel >= 1) return 0;
-            RecheckLevel = 1;
+            if (RecheckLevel >= 2) return 0;
+            var from = RecheckLevel;
+            RecheckLevel = 2;
             var n = 0;
             foreach (var r in Results.Values)
             {
                 if (r.Stamp == null || r.Issues == null) continue;
-                if (!r.Issues.Any(i => i.Kind == Kinds.DecodeStart || i.Kind == Kinds.Looks3D
-                        || i.Kind == Kinds.DecodeErrors && (i.Detail ?? "").IndexOf("Invalid frame dimensions", StringComparison.OrdinalIgnoreCase) >= 0)) continue;
+                var again = false;
+                // 1 (0.2.21): recordings listed as "won't play at the start" or as 3D.
+                if (from < 1) again = r.Issues.Any(i => i.Kind == Kinds.DecodeStart || i.Kind == Kinds.Looks3D
+                    || i.Kind == Kinds.DecodeErrors && (i.Detail ?? "").IndexOf("Invalid frame dimensions", StringComparison.OrdinalIgnoreCase) >= 0);
+                // 2 (0.6.2): old files listed for picture errors that were their Vorbis sound skipping its first packets.
+                if (!again) again = r.Issues.Any(i => i.Kind == Kinds.DecodeErrors && (i.Detail ?? "").IndexOf("Not a Vorbis I audio packet", StringComparison.OrdinalIgnoreCase) >= 0);
+                if (!again) continue;
                 r.Stamp = null;
                 n++;
             }
