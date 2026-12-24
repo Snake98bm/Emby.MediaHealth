@@ -189,7 +189,7 @@ define(['loading'], function (loading) {
                     box.appendChild(h('div', { class: 'mh-help', text: 'Shown large.' }));
                 }
                 var spots = p.Spots || 1, spot = p.Spot || 1;
-                function step(by) { state().spot = (spot - 1 + by + spots) % spots + 1; load(); }
+                function step(by) { state().spot = (state().spot - 1 + by + spots) % spots + 1; load(); }
                 var nav = h('div', { class: 'mh-shapenav' }, [
                     h('button', { type: 'button', class: 'mh-btn mh-small', text: '◀', title: 'The moment before', onclick: function () { step(-1); } }),
                     h('span', { text: 'Picture ' + spot + ' of ' + spots + (p.At ? ' (at ' + p.At + ')' : '') }),
@@ -226,16 +226,33 @@ define(['loading'], function (loading) {
                 into.appendChild(h('div', { class: 'mh-shaperow' + (big ? ' mh-shaperow-big' : '') }, row));
                 into.appendChild(h('div', { class: 'mh-help', text: 'Pick the one where faces and round things look right. The arrows show other moments of the film.' + (p.Note ? ' ' + p.Note : '') }));
             }
+            function fetchSpot(st, spot) {
+                return st.got[spot] || (st.got[spot] = getJson('MediaHealth/ShapePreview', { Path: f.Path, Spot: spot }));
+            }
+            // Once the first picture is in, the others are fetched too, two at a time, so the arrows switch at once.
+            function fetchRest(st, spots) {
+                if (st.all) return;
+                st.all = true;
+                var next = 1;
+                function more() {
+                    while (next <= spots && st.got[next]) next++;
+                    if (next > spots || shapePreviews[f.Path] !== st) return;
+                    fetchSpot(st, next).then(more, more);
+                }
+                more();
+                more();
+            }
             function load() {
                 var st = state(), spot = st.spot;
                 if (!st.got[spot]) {
                     if (!box.firstChild) box.textContent = 'Reading a picture from the file…';
                     else { box.style.opacity = '.5'; var busy = layer(false); if (busy) busy.style.opacity = '.85'; }
-                    st.got[spot] = getJson('MediaHealth/ShapePreview', { Path: f.Path, Spot: spot });
+                    fetchSpot(st, spot);
                 }
                 st.got[spot].then(function (p) {
                     box.style.opacity = '';
                     var busy = layer(false); if (busy) busy.style.opacity = '';
+                    if (p && p.Jpeg && p.Spots > 1) fetchRest(st, p.Spots);
                     if (state() === st && st.spot === spot) show(p);
                 }, function () { box.style.opacity = ''; delete st.got[spot]; if (state() === st) box.textContent = 'Could not read it.'; });
             }

@@ -190,6 +190,7 @@ Two fixes that were refused by their own after-check (forum report):
 ## 0.6.5
 
 - **Shape comparison: make it big.** Click a picture or "Make big" and the comparison fills the window, every shape side by side in one row at the same height, with the arrows and the "Set to" buttons. Esc, Close or a click beside the pictures goes back. The pictures are fetched larger (up to 1280 across) so they stay sharp.
+- **Shape comparison: ten moments, fetched at once.** Ten moments of the film instead of five, all fetched when the comparison is opened (two at a time), so the arrows switch without a wait.
 
 ## 0.6.4
 

@@ -532,8 +532,9 @@ public class ChecksTests
         Assert.NotNull(SarFixer.CannotSetShape("/a/The Three Caballeros.avi"));
         Assert.Equal(new[] { "4:3" }, ShapePreview.Options(352).Select(o => o.Label));
         Assert.Equal(new[] { "4:3", "16:9" }, ShapePreview.Options(720).Select(o => o.Label));
-        Assert.Equal(new[] { 150.0, 300, 450, 600, 750 }, Enumerable.Range(1, 5).Select(i => Math.Round(ShapePreview.SecondsAt(i, 1000))));
-        Assert.Equal(750, Math.Round(ShapePreview.SecondsAt(9, 1000)));
+        Assert.Equal(new[] { 100.0, 200, 300, 400, 500, 600, 700, 800, 900, 1000 }, Enumerable.Range(1, 10).Select(i => Math.Round(ShapePreview.SecondsAt(i, 1100))));
+        Assert.Equal(1000, Math.Round(ShapePreview.SecondsAt(99, 1100)));
+        Assert.Equal(100, Math.Round(ShapePreview.SecondsAt(0, 1100)));
     }
 
     [Theory]
