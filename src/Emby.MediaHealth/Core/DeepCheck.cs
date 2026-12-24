@@ -58,6 +58,18 @@ namespace Emby.MediaHealth.Core
             @"co located POCs|reference picture|non-existing PPS|no frame!|missing picture|Could not find ref|mmco: unref",
             RegexOptions.Compiled);
 
+        // What ffmpeg says when the read itself stops: the share dropped out, or the file really ends there.
+        private static readonly Regex ReadBroke = new Regex(
+            @"partial file|Input/output error|I/O error|Error during demuxing|stream ends prematurely|Connection (?:reset|timed out)|Network is unreachable",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        /// <summary>
+        /// A line that says the read stopped, not that the film is damaged. A NAS that stalls for a moment gives the
+        /// same line as a file cut short (A Very Brady Christmas, Dec 2026: "partial file" 17 minutes before the end
+        /// of a whole file), so the check reads on from there before it believes it.
+        /// </summary>
+        public static bool ReadBrokeOff(string line) => !string.IsNullOrEmpty(line) && ReadBroke.IsMatch(line);
+
         public static bool IsError(string line, bool afterSeek)
         {
             if (string.IsNullOrWhiteSpace(line)) return false;

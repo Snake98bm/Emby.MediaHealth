@@ -533,4 +533,12 @@ public class ChecksTests
         Assert.Equal(new[] { "4:3" }, ShapePreview.Options(352).Select(o => o.Label));
         Assert.Equal(new[] { "4:3", "16:9" }, ShapePreview.Options(720).Select(o => o.Label));
     }
+
+    [Theory]
+    [InlineData("[in#0/mov,mp4 @ 0x55] Packet corrupt (stream = 0, dts = 4156), partial file at byte 737048269", true)]
+    [InlineData("[in#0] Error during demuxing: Input/output error", true)]
+    [InlineData("[h264 @ 0x55] error while decoding MB 12 4, bytestream -5", false)]
+    [InlineData("", false)]
+    public void A_read_that_broke_off_is_told_from_a_damaged_picture(string line, bool broke) =>
+        Assert.Equal(broke, DeepCheck.ReadBrokeOff(line));
 }
