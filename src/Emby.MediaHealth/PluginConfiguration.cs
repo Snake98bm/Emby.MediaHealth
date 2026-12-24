@@ -89,6 +89,12 @@ namespace Emby.MediaHealth
         /// </summary>
         public bool AutoTrimSilentTail { get; set; } = false;
 
+        /// <summary>
+        /// The person's own TMDB key (free). Set: films at 25 pictures a second have their listed runtime asked of
+        /// TMDB, to tell a sped-up copy by its length. Empty: nothing is asked of anyone.
+        /// </summary>
+        public string TmdbApiKey { get; set; } = "";
+
         /// <summary>Sound after the picture ends counts as silent when its loudest sample is at or below this, in dB.</summary>
         public int SilentBelowDb { get; set; } = -50;
 

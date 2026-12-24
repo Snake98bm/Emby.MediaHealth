@@ -148,6 +148,9 @@ namespace Emby.MediaHealth.Core
         /// <summary>Checksums of files Emby no longer lists at their old path, for the copy check of a moved file.</summary>
         public List<DepartedFile> Departed { get; set; } = new List<DepartedFile>();
 
+        /// <summary>Listed runtimes already asked of TMDB, by "tmdb:123" or "imdb:tt123"; 0 when TMDB had none. Asked once per film.</summary>
+        public Dictionary<string, int> ListedMinutes { get; set; } = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>Videos put back by a restore: never fixed again automatically.</summary>
         public List<string> Restored { get; set; } = new List<string>();
 

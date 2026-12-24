@@ -541,4 +541,32 @@ public class ChecksTests
     [InlineData("", false)]
     public void A_read_that_broke_off_is_told_from_a_damaged_picture(string line, bool broke) =>
         Assert.Equal(broke, DeepCheck.ReadBrokeOff(line));
+
+    [Fact]
+    public void A_listed_runtime_settles_what_25_pictures_a_second_means()
+    {
+        var us = new[] { "United States of America" };
+        // Finding Nemo: listed 100 min, the 25 copy runs 1:36:16. Sped up, whatever the country.
+        Assert.Contains("very likely plays 4% fast", SpeedUp.Judge(25, us, 5776, 100)!.Detail);
+        Assert.Contains("listed at 100 min", SpeedUp.Judge(25, null, 5776, 100)!.Detail);
+        // Godzilla x Kong: listed 115 min, runs 1:54:38. As long as listed: not sped up, although it is a US film.
+        Assert.Null(SpeedUp.Judge(25, us, 6878, 115));
+        // Another cut: the length settles nothing, the country still speaks.
+        Assert.Contains("doesn't settle it", SpeedUp.Judge(25, us, 6624, 119)!.Detail);
+        Assert.Null(SpeedUp.Judge(25, new[] { "United Kingdom" }, 6624, 119));
+        // No listed runtime, or a short film whose whole minutes are too coarse: as before.
+        Assert.NotNull(SpeedUp.Judge(25, us, 5776));
+        Assert.DoesNotContain("listed", SpeedUp.Judge(25, us, 1402, 24)!.Detail);
+        Assert.Null(SpeedUp.Judge(23.976, us, 5776, 100));
+    }
+
+    [Fact]
+    public void Tmdb_answers_are_read_for_the_runtime_alone()
+    {
+        Assert.Equal(100, ListedRuntime.ParseMinutes("{\"id\":12,\"runtime\":100,\"title\":\"Finding Nemo\"}"));
+        Assert.Equal(0, ListedRuntime.ParseMinutes("{\"id\":12,\"runtime\":null}"));
+        Assert.Equal(0, ListedRuntime.ParseMinutes(""));
+        Assert.Equal("12", ListedRuntime.ParseFound("{\"movie_results\":[{\"adult\":false,\"id\":12,\"title\":\"x\"}],\"tv_results\":[]}"));
+        Assert.Null(ListedRuntime.ParseFound("{\"movie_results\":[],\"tv_results\":[{\"id\":5}]}"));
+    }
 }
