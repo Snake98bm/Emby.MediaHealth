@@ -60,6 +60,12 @@ namespace Emby.MediaHealth.Core
         /// <summary>The backup of an earlier file with this name: the file was replaced by a new copy since.</summary>
         public bool Superseded { get; set; }
 
+        /// <summary>
+        /// The backup is an AVI that was copied into this MKV (and is itself gone from its place, so <see cref="Deleted"/>
+        /// is set): a restore puts the AVI back and removes the MKV.
+        /// </summary>
+        public string ConvertedTo { get; set; }
+
         /// <summary>The backup of a deleted film: its folder goes with it once this backup is cleaned up.</summary>
         public bool RemoveFolder { get; set; }
     }

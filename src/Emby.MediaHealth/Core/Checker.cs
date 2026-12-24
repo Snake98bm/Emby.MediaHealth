@@ -56,6 +56,7 @@ namespace Emby.MediaHealth.Core
         public string sample_aspect_ratio { get; set; }
         public string duration { get; set; }
         public string start_time { get; set; }
+        public int has_b_frames { get; set; }
         public Dictionary<string, int> disposition { get; set; }
         public Dictionary<string, string> tags { get; set; }
         public List<ProbeSideData> side_data_list { get; set; }

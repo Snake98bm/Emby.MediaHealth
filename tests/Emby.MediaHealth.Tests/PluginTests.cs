@@ -65,14 +65,34 @@ public sealed class PluginTests : IDisposable
     }
 
     [Fact]
-    public void A_delete_that_copies_to_a_backup_folder_is_no_quick_fix()
+    public void Deletes_have_a_queue_of_their_own_and_wait_only_for_their_own_file()
     {
-        void Click() => _plugin.QueueFixes(new[] { new KeyValuePair<string, FixWhat>("/m/film.mkv", FixWhat.Delete) });
-        _plugin.Configuration.BackupMode = "BackupFolder";
-        Click();
-        Assert.Empty(_plugin.TakeQuickFixes(null));
-        _plugin.Configuration.BackupMode = "NextToOriginal";
-        Assert.Single(_plugin.TakeQuickFixes(null));
+        _plugin.QueueFixes(new[]
+        {
+            new KeyValuePair<string, FixWhat>("/m/a/busy.mkv", FixWhat.Delete),
+            new KeyValuePair<string, FixWhat>("/m/b/film.mkv", FixWhat.Delete),
+            new KeyValuePair<string, FixWhat>("/m/c/shape.mkv", FixWhat.Shape43),
+            new KeyValuePair<string, FixWhat>("/m/d/name.mkv", FixWhat.Year)
+        });
+        // Not with the other quick clicks, with or without a backup folder, and not in the fix queue's list.
+        Assert.Equal(new[] { "/m/d/name.mkv" }, _plugin.TakeQuickFixes(null).Keys);
+        Assert.Equal(2, _plugin.WaitingDeletes().Count);
+        Assert.Single(_plugin.WaitingFixes(false));
+        Assert.StartsWith("Waiting to be deleted (1 ahead", _plugin.JobOf("/m/b/film.mkv"));
+
+        // The file another job works on is passed over, and still waits.
+        Assert.Equal("/m/b/film.mkv", _plugin.TakeDelete(p => !p.Contains("busy"), out var left));
+        Assert.True(left);
+        Assert.StartsWith("Being worked on now", _plugin.JobOf("/m/b/film.mkv"));
+        Assert.Null(_plugin.TakeDelete(p => !p.Contains("busy"), out left));
+        Assert.True(left);
+        // A delete is never carried over a restart: it takes a fresh click.
+        Assert.Empty(Start().WaitingDeletes());
+        _plugin.FixDone("/m/b/film.mkv");
+        Assert.Equal("/m/a/busy.mkv", _plugin.TakeDelete(p => true, out left));
+        Assert.False(left);
+        Assert.Empty(_plugin.WaitingDeletes());
+        Assert.Single(_plugin.WaitingFixes(false));
     }
 
     [Fact]

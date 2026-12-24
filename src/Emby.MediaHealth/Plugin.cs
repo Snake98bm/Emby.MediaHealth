@@ -218,7 +218,7 @@ namespace Emby.MediaHealth
             {
                 return _cleanup ?? (_cleanup = new CleanupJob(roots,
                     () => State.Load().Backups.Select(b => b.BackupPath).ToList(),
-                    () => ScheduledTasks.FixMediaTask.Now != null || HasQueuedWork ? "A fix is being done right now. Try again when it has finished." : null,
+                    () => ScheduledTasks.FixMediaTask.Now != null || ScheduledTasks.FixWork.DeleteNow != null || HasQueuedWork ? "A fix is being done right now. Try again when it has finished." : null,
                     line =>
                     {
                         try { File.AppendAllText(Path.Combine(LogDirectory, CleanupLogName()), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} Info  {line}{Environment.NewLine}"); }
@@ -260,8 +260,8 @@ namespace Emby.MediaHealth
                 foreach (var f in _fixQueue.ToList())
                 {
                     if (!FixRunner.IsQuick(f.Value)) continue;
-                    // A delete copies the whole file to the backup folder first: that takes minutes, so the queue does it.
-                    if (f.Value.HasFlag(FixWhat.Delete) && Backups == BackupMode.BackupFolder) continue;
+                    // Deletes have a queue of their own (TakeDelete): with a backup folder each copies its file there first.
+                    if (IsDelete(f.Value)) continue;
                     if (busyFolders != null && busyFolders.Contains(SafeDir(f.Key), StringComparer.OrdinalIgnoreCase)) continue;
                     taken[f.Key] = f.Value;
                     _fixQueue.Remove(f.Key);
@@ -272,6 +272,39 @@ namespace Emby.MediaHealth
         }
 
         private static string SafeDir(string path) => PathClaims.FolderOf(path);
+
+        // A click that only deletes the file (a re-check asked for as well is moot once it is gone).
+        private static bool IsDelete(FixWhat what) => what.HasFlag(FixWhat.Delete) && (what & ~(FixWhat.Delete | FixWhat.Recheck)) == FixWhat.None;
+
+        /// <summary>
+        /// Takes the oldest waiting delete whose file no other job is working on, for the delete queue: deletes don't
+        /// wait behind a fix or a re-check of another file.
+        /// </summary>
+        /// <param name="claim">Claims the file for the delete; false when another job has it right now.</param>
+        /// <param name="left">Whether deletes still wait (their files are busy).</param>
+        internal string TakeDelete(Func<string, bool> claim, out bool left)
+        {
+            lock (_fixLock)
+            {
+                var deletes = _fixQueue.Where(f => IsDelete(f.Value)).OrderBy(f => ClickedAt(f.Key)).Select(f => f.Key).ToList();
+                var free = deletes.FirstOrDefault(claim);
+                left = deletes.Count > (free == null ? 0 : 1);
+                if (free == null) return null;
+                _inHand[free] = FixWhat.Delete;
+                _fixQueue.Remove(free);
+                _clicked.Remove(free);
+                _bulk.Remove(free);
+                SaveQueue();
+                return free;
+            }
+        }
+
+        /// <summary>The deletes that wait, as lines for the page.</summary>
+        internal List<string> WaitingDeletes()
+        {
+            lock (_fixLock)
+                return _fixQueue.Where(f => IsDelete(f.Value)).OrderBy(f => ClickedAt(f.Key)).Select(f => ScheduledTasks.FixMediaTask.QueueLine(f.Key, FixWhat.Delete)).ToList();
+        }
 
         // What the Fix button asked for (path → which fix), taken by the fix task.
         private Dictionary<string, FixWhat> _fixQueue = new Dictionary<string, FixWhat>(StringComparer.OrdinalIgnoreCase);
@@ -407,6 +440,11 @@ namespace Emby.MediaHealth
                 if (!_fixQueue.TryGetValue(path, out var what)) return null;
                 var recheck = what == FixWhat.Recheck;
                 var mine = ClickedAt(path);
+                if (IsDelete(what))
+                {
+                    var before = _fixQueue.Count(f => IsDelete(f.Value) && ClickedAt(f.Key) < mine);
+                    return "Waiting to be deleted" + (before > 0 ? $" ({before} ahead of it)" : " (next)");
+                }
                 var bulk = _bulk.Contains(path);
                 var ahead = _fixQueue.Count(f => (f.Value == FixWhat.Recheck) == recheck && !PathEquals(f.Key, path)
                     && (recheck && _bulk.Contains(f.Key) != bulk ? bulk : ClickedAt(f.Key) < mine))
@@ -422,7 +460,7 @@ namespace Emby.MediaHealth
         internal List<string> WaitingFixes(bool rechecks)
         {
             lock (_fixLock)
-                return _fixQueue.Where(f => (f.Value == FixWhat.Recheck) == rechecks).OrderBy(f => _bulk.Contains(f.Key) ? 1 : 0).ThenBy(f => ClickedAt(f.Key))
+                return _fixQueue.Where(f => (f.Value == FixWhat.Recheck) == rechecks && !IsDelete(f.Value)).OrderBy(f => _bulk.Contains(f.Key) ? 1 : 0).ThenBy(f => ClickedAt(f.Key))
                     .Select(f => ScheduledTasks.FixMediaTask.QueueLine(f.Key, f.Value)).ToList();
         }
 

@@ -81,7 +81,7 @@ define(['loading'], function (loading) {
                 Array.prototype.forEach.call(qbox.querySelectorAll('.mh-qnext'), function (x) { tops[x.getAttribute('data-q')] = x.scrollTop; });
                 qbox.textContent = '';
                 queues.forEach(function (q) {
-                    var parts = [h('div', {}, [h('b', { text: q.Name + ': ' }), q.Now || 'waiting for a free slot'])];
+                    var parts = [h('div', {}, [h('b', { text: q.Name + ': ' }), q.Now || (q.Name === 'Delete' ? 'waiting for another job to let go of the file' : 'waiting for a free slot')])];
                     if (q.NextCount) {
                         var lines = (q.Next || []).map(function (w, i) { return h('div', { text: (i + 1) + '. ' + w }); });
                         if (q.NextCount > lines.length) lines.push(h('div', { text: lines.length ? '… and ' + (q.NextCount - lines.length) + ' more' : q.NextCount + ' files waiting' }));
@@ -214,8 +214,10 @@ define(['loading'], function (loading) {
                         h('img', { src: src, alt: label, title: big ? '' : 'Click to make it big', style: 'display:block;height:' + high + 'px;width:' + Math.round(high * shape) + 'px' + (big ? '' : ';cursor:zoom-in'), onclick: big ? null : function () { state().big = true; load(); } }),
                         h('div', { class: 'mh-help', text: label })
                     ];
-                    if (action) parts.push(h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Set to ' + action.Label, title: 'Writes a copy shown at this shape (no re-encode), checks it, and keeps the original as a backup', onclick: function () {
-                        if (!window.confirm('Set the picture shape of this file to ' + action.Label + '?\n' + name + '\nThe video is copied, not re-encoded, and the original is kept as a backup.')) return;
+                    if (action) parts.push(h('button', { type: 'button', class: 'mh-btn mh-small', text: (action.ToMkv ? 'Make MKV at ' : 'Set to ') + action.Label, title: action.ToMkv ? 'Copies the AVI into an MKV shown at this shape (no re-encode), checks it, and keeps the AVI as a backup' : 'Writes a copy shown at this shape (no re-encode), checks it, and keeps the original as a backup', onclick: function () {
+                        if (!window.confirm(action.ToMkv
+                            ? 'Copy this AVI into an MKV shown at ' + action.Label + '?\n' + name + '\nNothing is re-encoded. The AVI is kept as a backup, and Restore puts it back.'
+                            : 'Set the picture shape of this file to ' + action.Label + '?\n' + name + '\nThe video is copied, not re-encoded, and the original is kept as a backup.')) return;
                         post('MediaHealth/Fix', { Paths: f.Path, Kind: g.Kind, Action: action.Action }).then(draw);
                     } }));
                     return h('div', { class: 'mh-shape' }, parts);

@@ -166,15 +166,85 @@ public sealed class FfmpegTests : IDisposable
         Assert.Contains("already right", await fixer.Fix(path, state, _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None, what));
     }
 
-    [Fact]
-    public async Task An_avi_gets_a_preview_but_no_shape_fix()
+    [Theory]
+    [InlineData("mpeg4", "-bf 2", BackupMode.NextToOriginal)]
+    [InlineData("mpeg4", "-bf 2", BackupMode.BackupFolder)]
+    [InlineData("msmpeg4v3", "", BackupMode.NextToOriginal)]
+    [InlineData("libx264", "-bf 0", BackupMode.NextToOriginal)]
+    public async Task An_avi_is_copied_into_an_mkv_with_the_shape_and_restore_brings_the_avi_back(string codec, string extra, BackupMode mode)
     {
         NeedFfmpeg();
-        var path = await MakeOld("caballeros", "352x288", "mpeg4", ".avi");
+        var dir = Path.Combine(_dir, "avi-" + codec + mode);
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "The Three Caballeros.avi");
+        var made = await _runner.RunFfmpeg(("-v error -y -f lavfi -i testsrc2=s=352x288:r=25:d=70 -f lavfi -i sine=f=440:d=70 -c:v " + codec + " " + extra + " -q:v 5 -c:a libmp3lame -q:a 6").Split(' ', StringSplitOptions.RemoveEmptyEntries).Append(path).ToList(), CancellationToken.None);
+        Assert.True(made.Success, made.StdErr);
+        var mkv = Path.Combine(dir, "The Three Caballeros.mkv");
+        var folder = mode == BackupMode.BackupFolder ? Path.Combine(_dir, "bak-" + codec) : null;
+        var before = File.ReadAllBytes(path);
+        var frames = await Frames(path);
+        var state = new HealthState();
+        state.Results[path] = new FileResult { Issues = new List<Issue> { new Issue(Kinds.DarOdd, "") } };
+        var fixer = Fixer();
+        string from = null, to = null;
+        fixer.Renamed = (a, b) => { from = a; to = b; };
+
+        // Without a backup the AVI would be gone for good.
+        Assert.Contains("backups are off", await fixer.Fix(path, state, _ => true, BackupMode.None, null, TimeSpan.FromMinutes(2), CancellationToken.None, FixWhat.Shape43));
+        Assert.Equal(before, File.ReadAllBytes(path));
+
+        Assert.Null(await fixer.Fix(path, state, _ => true, mode, folder, TimeSpan.FromMinutes(2), CancellationToken.None, FixWhat.Shape43));
+        Assert.False(File.Exists(path));
+        Assert.Equal((path, mkv), (from, to));
+        Assert.InRange(await ShownShape(mkv) / (4.0 / 3), 0.99, 1.01);
+        var probe = await _checker.ProbeFile(mkv, TimeSpan.FromMinutes(1), CancellationToken.None);
+        Assert.Contains("matroska", probe!.format.format_name);
+        Assert.Equal(2, probe.streams.Count);
+        // Every frame the same picture, in the same order: nothing was encoded again, and B-frames kept their place.
+        Assert.Equal(frames, await Frames(mkv));
+        var check = await _checker.Check(mkv, new CheckOptions(), null, CancellationToken.None);
+        Assert.Empty(check.Issues);
+        var backup = Assert.Single(state.Backups);
+        Assert.Equal(before, File.ReadAllBytes(backup.BackupPath));
+        Assert.Equal(mkv, backup.ConvertedTo);
+        Assert.DoesNotContain(path, state.Results.Keys);
+        Assert.DoesNotContain(Directory.GetFiles(dir), f => f != mkv && f != backup.BackupPath);
+        // An old backup of it is cleaned up like one of a deleted file: the AVI isn't "missing".
+        Assert.True(FixRunner.IsDeletedFile(backup));
+
+        // A second MKV is never written over the first.
+        File.WriteAllBytes(path, before);
+        Assert.Contains("already a file named", await fixer.Fix(path, state, _ => true, mode, folder, TimeSpan.FromMinutes(2), CancellationToken.None, FixWhat.Shape43));
+        File.Delete(path);
+
+        Assert.Null(FixRunner.Restore(state, backup.BackupPath, new NullLog()));
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.False(File.Exists(mkv));
+        Assert.Empty(state.Backups);
+    }
+
+    private async Task<string> Frames(string path)
+    {
+        var (result, text) = await _runner.RunFfmpegBinary<string>(new List<string> { "-v", "error", "-i", path, "-map", "0:V:0", "-fps_mode", "passthrough", "-f", "framehash", "-" },
+            s => { using var r = new StreamReader(s); return r.ReadToEnd(); }, CancellationToken.None);
+        Assert.True(result.Success, result.StdErr);
+        var hashes = text.Split('\n').Where(l => l.Length > 0 && !l.StartsWith("#")).Select(l => l.Substring(l.LastIndexOf(',') + 1).Trim()).ToList();
+        Assert.Equal(1750, hashes.Count);
+        return string.Join("\n", hashes);
+    }
+
+    [Fact]
+    public async Task An_avi_with_h264_b_frames_is_not_copied_and_still_gets_a_preview()
+    {
+        NeedFfmpeg();
+        var path = Path.Combine(_dir, "b-frames.avi");
+        var made = await _runner.RunFfmpeg("-v error -y -f lavfi -i testsrc2=s=352x288:r=25:d=20 -c:v libx264 -bf 2 -preset ultrafast".Split(' ').Append(path).ToList(), CancellationToken.None);
+        Assert.True(made.Success, made.StdErr);
         var before = File.ReadAllBytes(path);
         var why = await Fixer().Fix(path, new HealthState(), _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None, FixWhat.Shape43);
-        Assert.Contains("only MKV, MP4 and MOV", why);
+        Assert.Contains("B-frames", why);
         Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.False(File.Exists(Path.ChangeExtension(path, ".mkv")));
 
         var (result, jpeg) = await _runner.RunFfmpegBinary<byte[]>(ShapePreview.FrameArgs(path, 20), s => { using var m = new MemoryStream(); s.CopyTo(m); return m.ToArray(); }, CancellationToken.None);
         Assert.True(result.Success, result.StdErr);
