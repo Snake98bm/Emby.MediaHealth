@@ -60,6 +60,19 @@ public class ChecksTests
     }
 
     [Fact]
+    public void Old_vorbis_sound_that_skips_its_first_packets_is_not_a_picture_error()
+    {
+        // Forum report, Dec 2026: 43 old files that play, all listed with these three lines (ffmpeg 5 wording).
+        var noise = "[vorbis @ 000001513d99fc00] Not a Vorbis I audio packet.\n[vorbis @ 000001513d9f4200] Not a Vorbis I audio packet.\nError while decoding stream #0:1: Invalid data found when processing input";
+        Assert.Null(Decode.Judge(false, 0, "frame=150\n", noise));
+        // The follow-up line by itself names no codec: it still counts.
+        var alone = string.Join("\n", Enumerable.Repeat("Error while decoding stream #0:0: Invalid data found when processing input", 3));
+        Assert.Equal(Kinds.DecodeErrors, Decode.Judge(false, 0, "frame=150\n", alone).Kind);
+        // No picture at all is still a finding, whatever the sound said.
+        Assert.Equal(Kinds.DecodeStart, Decode.Judge(false, 0, "frame=0\n", noise).Kind);
+    }
+
+    [Fact]
     public void Old_avi_mp3_packet_errors_are_not_picture_errors()
     {
         // Fun and Fancy Free, Make Mine Music, Barnyard 2 in the scan.

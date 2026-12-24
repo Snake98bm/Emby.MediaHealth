@@ -515,8 +515,32 @@ namespace Emby.MediaHealth.Core
             return frames;
         }
 
-        public static List<string> RealErrors(string stderr) =>
-            (stderr ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !Benign.IsMatch(l)).Take(5).ToList();
+        /// <summary>
+        /// An old file's sound track that starts in the middle of a frame (MP3) or without its first packet (Vorbis):
+        /// the decoder says so once or twice and then plays. Not a picture error.
+        /// </summary>
+        public static readonly Regex AudioStartNoise = new Regex(@"Header missing|Not a Vorbis I audio packet", RegexOptions.Compiled);
+
+        /// <summary>What older ffmpeg adds on the line after such a packet. It names no codec, so it only counts as noise right after one.</summary>
+        public static readonly Regex DecodeFollowUp = new Regex(@"^Error while decoding stream #\d+:\d+: Invalid data found", RegexOptions.Compiled);
+
+        public static List<string> RealErrors(string stderr)
+        {
+            var real = new List<string>();
+            var afterAudioNoise = false;
+            foreach (var raw in (stderr ?? "").Split('\n'))
+            {
+                var l = raw.Trim();
+                if (l.Length == 0) continue;
+                if (AudioStartNoise.IsMatch(l)) { afterAudioNoise = true; continue; }
+                var followUp = afterAudioNoise && DecodeFollowUp.IsMatch(l);
+                afterAudioNoise = false;
+                if (followUp || Benign.IsMatch(l)) continue;
+                real.Add(l);
+                if (real.Count == 5) break;
+            }
+            return real;
+        }
 
         /// <param name="atEnd">The test of the last seconds: no frames there means the end is missing.</param>
         public static Issue Judge(bool atEnd, int exitCode, string progress, string stderr)

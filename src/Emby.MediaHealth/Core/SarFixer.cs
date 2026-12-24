@@ -135,6 +135,10 @@ namespace Emby.MediaHealth.Core
             // The length comes from the header; where the picture really ends shows a copy that was cut short.
             var end = await _checker.VideoEnd(original, before, timeout, ct).ConfigureAwait(false);
             var newEnd = await _checker.VideoEnd(temp, after, timeout, ct).ConfigureAwait(false);
+            // Before the copy is refused for a short picture, the picture is read from start to end once: the quick
+            // look jumps to the end of the file, and on some files that comes back short although the copy is whole.
+            if (end.HasValue && (newEnd == null || newEnd.Value - after.Start < end.Value - before.Start - 1))
+                newEnd = await _checker.VideoEndWholeFile(temp, after, TailTrimmer.LongRead(timeout), ct).ConfigureAwait(false) ?? newEnd;
             if (end.HasValue && (newEnd == null || newEnd.Value - after.Start < end.Value - before.Start - 1))
                 return string.Format(CultureInfo.InvariantCulture, "its picture ends at {0:F1}s, earlier than the original's {1:F1}s",
                     (newEnd ?? after.Start) - after.Start, end.Value - before.Start);

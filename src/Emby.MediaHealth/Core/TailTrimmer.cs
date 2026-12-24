@@ -65,6 +65,9 @@ namespace Emby.MediaHealth.Core
             return (temp, null);
         }
 
+        // Reading a whole film's packets takes longer than a look at its last half minute.
+        internal static TimeSpan LongRead(TimeSpan timeout) => TimeSpan.FromTicks(Math.Max(timeout.Ticks, TimeSpan.FromMinutes(20).Ticks));
+
         private async Task<string> Verify(string original, string temp, Probe before, double keep, TimeSpan timeout, CancellationToken ct)
         {
             var after = await _checker.ProbeFile(temp, timeout, ct).ConfigureAwait(false);
@@ -75,6 +78,11 @@ namespace Emby.MediaHealth.Core
             if (after.Duration < keep - 1 || after.Duration > keep + 2)
                 return string.Format(CultureInfo.InvariantCulture, "its length is {0:F1}s, not the picture's {1:F1}s", after.Duration, keep);
             var pictureEnd = await _checker.VideoEnd(temp, after, timeout, ct).ConfigureAwait(false);
+            // The quick look jumps to the end of the copy, and on some files that comes back short or empty although
+            // the copy is whole (It's Complicated, forum report Dec 2026: refused twice, fine the third time). Before
+            // the copy is refused, the picture is read from start to end once.
+            if (pictureEnd == null || pictureEnd.Value - after.Start < keep - 0.5)
+                pictureEnd = await _checker.VideoEndWholeFile(temp, after, LongRead(timeout), ct).ConfigureAwait(false) ?? pictureEnd;
             if (pictureEnd == null || pictureEnd.Value - after.Start < keep - 0.5)
                 return string.Format(CultureInfo.InvariantCulture, "its picture ends at {0:F1}s, earlier than the original's {1:F1}s",
                     (pictureEnd ?? 0) - after.Start, keep);

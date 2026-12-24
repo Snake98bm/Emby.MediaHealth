@@ -397,6 +397,7 @@ namespace Emby.MediaHealth.Core
                     });
                     try
                     {
+                        var audioNoise = false;
                         r = await _ffmpeg.RunFfmpeg(DeepCheck.Args(path, level, part, cap), stop.Token,
                             line =>
                             {
@@ -410,6 +411,10 @@ namespace Emby.MediaHealth.Core
                             },
                             line =>
                             {
+                                // Older ffmpeg follows a sound packet it skipped with a line that names no codec.
+                                var wasAudioNoise = audioNoise;
+                                audioNoise = Decode.AudioStartNoise.IsMatch(line ?? "");
+                                if (wasAudioNoise && Decode.DecodeFollowUp.IsMatch((line ?? "").Trim())) return;
                                 if (!DeepCheck.IsError(line, afterSeek)) return;
                                 lock (gate)
                                 {
@@ -594,6 +599,21 @@ namespace Emby.MediaHealth.Core
 
             var tail = new TailInfo { VideoEnd = videoEnd.Value, AudioEnd = audioEnd };
             return tail.Length >= AudioTail.MinSeconds ? tail : null;
+        }
+
+        /// <summary>
+        /// Where the picture ends, found by reading every picture packet from the start with no jump into the file.
+        /// Slow (it reads the whole file), so it is only the second opinion when the quick way says a fixed copy lost
+        /// its end: on some files a jump near the end lands nowhere useful and the quick way comes back short.
+        /// </summary>
+        public async Task<double?> VideoEndWholeFile(string path, Probe probe, TimeSpan timeout, CancellationToken ct)
+        {
+            var video = probe?.MainVideo;
+            if (video == null) return null;
+            var args = new List<string> { "-v", "error", "-select_streams", "V:0", "-show_entries", "packet=stream_index,pts_time,duration_time", "-of", "csv=p=0", path };
+            var r = await WithTimeout(t => _ffmpeg.RunFfprobe(args, t), timeout, ct).ConfigureAwait(false);
+            if (r == null || !r.Success) return null;
+            return AudioTail.PacketEnds(r.StdOut).TryGetValue(video.index, out var v) ? v : (double?)null;
         }
 
         /// <summary>Where the picture of a file ends, when it runs into the file's last half minute (a trimmed copy's does).</summary>
