@@ -104,6 +104,10 @@ public class EpisodeRulesTests : IDisposable
         Assert.Empty(Episodes.Duplicates(new[] { S("A Call To Arms.mkv", 93.7), S("B5 - A Call To Arms Introduction.mkv", 3.7), S("Babylon 5 - Legend Of The Rangers.mkv", 89.9) }));
         // The same unnumbered name twice (another container, a version word aside) is still a double.
         Assert.Equal(2, Episodes.Duplicates(new[] { S("A Call To Arms.mkv", 93.7), S("A Call To Arms.mp4", 93.7) }).Count);
+        // A bonus item Emby numbered as the episode it is about is not a second copy (DS9 6x13, Dec 2026).
+        EpisodeFile D(string folder, string name, double minutes) => new EpisodeFile { Path = P(folder, name), Show = "ds9", Season = 6, Episode = 13, Width = 712, Height = 480, Seconds = minutes * 60 };
+        Assert.Empty(Episodes.Duplicates(new[] { D("Season 06", "Star Trek Deep Space Nine - 6x13 - Far Beyond the Stars.mkv", 45.2), D("Season 06", "Star Trek Deep Space Nine s06extra01 - Mission Inquiry Far Beyond The Stars.mkv", 8.8) }));
+        Assert.Empty(Episodes.Duplicates(new[] { D("Season 06", "DS9 - 6x13 - Far Beyond the Stars.mkv", 45.2), D("Extras", "DS9 - 6x13 - Far Beyond the Stars.mkv", 8.8) }));
         // The same title under an old and a new number is a real double.
         Assert.Equal(2, Episodes.Duplicates(new[] { E("MythBusters - S2010E24 - Mini Myth Madness.mkv"), E("MythBusters - S2010E17 - Mini Myth Madness.mkv") }).Count);
         // A two-part file whose title opens with the single file's.

@@ -187,6 +187,10 @@ Two fixes that were refused by their own after-check (forum report):
 - **Pixel shape on MP4**: frame sizes like 1916x1036 came out a hair off square again (28801:28800, 32767:32766) and the fixed copy was thrown away. ffmpeg's `-aspect` option rounds the shape to numbers up to 255. The fix now leaves that option out when it can't carry the shape exactly, and tries the other way before giving up.
 - **Silent end trim**: "its picture ends at 0.0s" on a copy that was fine. When no picture was found in the copy's last half minute (another track keeps the file long, or cover art is listed as the first video), that was taken for no picture at all. The last picture is now looked for, and cover art is never taken for the film's video in any test.
 
+## 0.6.3
+
+- **Fixed: a bonus item listed as "The same episode twice".** An extra about an episode ("s06extra01 - ...", or a file in an Extras or Featurettes folder) that Emby numbered as that episode is no longer taken for a second copy of it. Pairs listed for it drop off at the next run.
+
 ## 0.6.2
 
 - **New note: "Probably sped up to 25 pictures a second".** A film or show shot at 24 that was put out for European TV by playing it faster runs about 4% short and sounds a little higher. MediaHealth lists a file when it runs at 25 (or 50) pictures a second and Emby says the title was made only in countries where film and TV run at 24 (the United States, Canada, Japan and a few more). A title made or co-made elsewhere, or with no country in Emby, is left alone. It is a note under "Short or low quality": nothing is fixed, because slowing it down would mean re-encoding the sound. It comes from what Emby knows, so no file is read again for it.

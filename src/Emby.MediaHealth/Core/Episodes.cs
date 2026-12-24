@@ -114,10 +114,17 @@ namespace Emby.MediaHealth.Core
         /// A file that has no episode number because it isn't a numbered episode: a bonus item ("s01extra01", anything
         /// under an Extras folder) or a recording named by its date (a game, the news). Not a problem to list.
         /// </summary>
-        public static bool NeedsNoNumber(string path)
+        public static bool NeedsNoNumber(string path) =>
+            Dated.IsMatch(Path.GetFileNameWithoutExtension(path ?? "")) || IsExtra(path);
+
+        /// <summary>
+        /// A bonus item, by its name ("s06extra01", "-featurette") or its folder (Extras, Featurettes...). Emby can
+        /// hang one on the episode it is about; it is never a second copy of that episode.
+        /// </summary>
+        public static bool IsExtra(string path)
         {
             var name = Path.GetFileNameWithoutExtension(path ?? "");
-            if (ExtraName.IsMatch(name) || Dated.IsMatch(name)) return true;
+            if (ExtraName.IsMatch(name)) return true;
             var dir = Path.GetDirectoryName(path ?? "");
             for (var up = 0; up < 4 && !string.IsNullOrEmpty(dir); up++)
             {
@@ -208,7 +215,9 @@ namespace Emby.MediaHealth.Core
         {
             var found = new Dictionary<string, Issue>(StringComparer.OrdinalIgnoreCase);
             foreach (var group in (episodes ?? Enumerable.Empty<EpisodeFile>())
-                         .Where(e => !string.IsNullOrEmpty(e.Show) && !string.IsNullOrEmpty(e.Path))
+                         // A bonus item about an episode (DS9 "s06extra01 - Mission Inquiry Far Beyond The Stars", which
+                         // Emby numbered as 6x13 itself, Dec 2026) is not a copy of it.
+                         .Where(e => !string.IsNullOrEmpty(e.Show) && !string.IsNullOrEmpty(e.Path) && !IsExtra(e.Path))
                          .GroupBy(e => e.Show + "|" + e.Season + "|" + e.Episode, StringComparer.OrdinalIgnoreCase))
             {
                 var files = group.GroupBy(e => e.Path, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
