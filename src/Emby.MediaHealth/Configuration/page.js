@@ -148,6 +148,40 @@ define(['loading'], function (loading) {
 
         // The side-by-side pictures stay open through the page's own refreshes: kept by path.
         var shapePreviews = {};
+        // The pictures themselves, kept apart from which comparison is open: they are fetched ahead for every file
+        // listed with an unusual picture shape, so a comparison opens with its pictures ready.
+        // { path: { got: { spot: promise }, done: { spot: true } } }
+        var shapeGot = {};
+        var shapeWaiting = [], shapeBusy = 0;
+        function shapePics(path) { return shapeGot[path] || (shapeGot[path] = { got: {}, done: {} }); }
+        function shapeFetch(path, spot) {
+            var pics = shapePics(path);
+            if (!pics.got[spot]) {
+                pics.got[spot] = getJson('MediaHealth/ShapePreview', { Path: path, Spot: spot });
+                pics.got[spot].then(function (p) { if (p && p.Jpeg) pics.done[spot] = true; else delete pics.got[spot]; }, function () { delete pics.got[spot]; });
+            }
+            return pics.got[spot];
+        }
+        // Two requests at a time for the whole page; the file whose comparison is open goes first.
+        function shapePump() {
+            while (shapeBusy < 2 && shapeWaiting.length) {
+                var job = shapeWaiting.shift();
+                if (shapePics(job.path).got[job.spot]) continue;
+                shapeBusy++;
+                var next = function () { shapeBusy--; shapePump(); };
+                shapeFetch(job.path, job.spot).then(next, next);
+            }
+        }
+        function shapePreload(path, spots, first) {
+            var pics = shapePics(path);
+            if (pics.asked && !first) return;
+            pics.asked = true;
+            var jobs = [];
+            for (var i = 1; i <= (spots || 10); i++) jobs.push({ path: path, spot: i });
+            if (first) shapeWaiting = jobs.concat(shapeWaiting.filter(function (j) { return j.path !== path; }));
+            else shapeWaiting = shapeWaiting.concat(jobs);
+            shapePump();
+        }
 
         function shapeBox(f, g, draw) {
             var box = h('div', { class: 'mh-shapes' });
@@ -228,39 +262,23 @@ define(['loading'], function (loading) {
                 into.appendChild(h('div', { class: 'mh-shaperow' + (big ? ' mh-shaperow-big' : '') }, row));
                 into.appendChild(h('div', { class: 'mh-help', text: 'Pick the one where faces and round things look right. The arrows show other moments of the film.' + (p.Note ? ' ' + p.Note : '') }));
             }
-            function fetchSpot(st, spot) {
-                return st.got[spot] || (st.got[spot] = getJson('MediaHealth/ShapePreview', { Path: f.Path, Spot: spot }));
-            }
-            // Once the first picture is in, the others are fetched too, two at a time, so the arrows switch at once.
-            function fetchRest(st, spots) {
-                if (st.all) return;
-                st.all = true;
-                var next = 1;
-                function more() {
-                    while (next <= spots && st.got[next]) next++;
-                    if (next > spots || shapePreviews[f.Path] !== st) return;
-                    fetchSpot(st, next).then(more, more);
-                }
-                more();
-                more();
-            }
+            function fetchSpot(st, spot) { return shapeFetch(f.Path, spot); }
             function load() {
                 var st = state(), spot = st.spot;
-                if (!st.got[spot]) {
+                if (!shapePics(f.Path).done[spot]) {
                     if (!box.firstChild) box.textContent = 'Reading a picture from the file…';
                     else { box.style.opacity = '.5'; var busy = layer(false); if (busy) busy.style.opacity = '.85'; }
-                    fetchSpot(st, spot);
                 }
-                st.got[spot].then(function (p) {
+                fetchSpot(st, spot).then(function (p) {
                     box.style.opacity = '';
                     var busy = layer(false); if (busy) busy.style.opacity = '';
-                    if (p && p.Jpeg && p.Spots > 1) fetchRest(st, p.Spots);
+                    if (p && p.Jpeg && p.Spots > 1) shapePreload(f.Path, p.Spots, true);
                     if (state() === st && st.spot === spot) show(p);
-                }, function () { box.style.opacity = ''; delete st.got[spot]; if (state() === st) box.textContent = 'Could not read it.'; });
+                }, function () { box.style.opacity = ''; if (state() === st) box.textContent = 'Could not read it.'; });
             }
             var button = h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Compare shapes side by side', onclick: function () {
                 if (state()) { small(); delete shapePreviews[f.Path]; box.innerHTML = ''; return; }
-                shapePreviews[f.Path] = { spot: 1, got: {} };
+                shapePreviews[f.Path] = { spot: 1 };
                 load();
             } });
             if (state()) load();
@@ -273,6 +291,7 @@ define(['loading'], function (loading) {
         }
 
         function drawGroups(groups) {
+            var shapeAhead = 0;
             var box = el('mhGroups');
             // The page draws itself again every 10 seconds while a check runs: the groups that were opened or closed
             // by hand stay that way, and so do the ticked boxes.
@@ -335,6 +354,7 @@ define(['loading'], function (loading) {
                     var extra = [];
                     if (f.Job) extra.push(h('div', { class: 'mh-job', text: f.Job + '. The result will show here.' }));
                     if (f.ShapePreview && !f.Ignored) extra.push(shapeBox(f, g, draw));
+                    if (f.ShapePreview && !f.Ignored && shapeAhead++ < 12) shapePreload(f.Path);
                     if (f.Suggest) {
                         extra.push(h('div', { class: 'mh-suggest' }, [
                             'Suggested match: ',
