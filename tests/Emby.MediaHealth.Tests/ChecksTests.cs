@@ -532,6 +532,8 @@ public class ChecksTests
         Assert.NotNull(SarFixer.CannotSetShape("/a/The Three Caballeros.avi"));
         Assert.Equal(new[] { "4:3" }, ShapePreview.Options(352).Select(o => o.Label));
         Assert.Equal(new[] { "4:3", "16:9" }, ShapePreview.Options(720).Select(o => o.Label));
+        Assert.Equal(new[] { 150.0, 300, 450, 600, 750 }, Enumerable.Range(1, 5).Select(i => Math.Round(ShapePreview.SecondsAt(i, 1000))));
+        Assert.Equal(750, Math.Round(ShapePreview.SecondsAt(9, 1000)));
     }
 
     [Theory]
@@ -567,6 +569,13 @@ public class ChecksTests
         Assert.Equal(0, ListedRuntime.ParseMinutes("{\"id\":12,\"runtime\":null}"));
         Assert.Equal(0, ListedRuntime.ParseMinutes(""));
         Assert.Equal("12", ListedRuntime.ParseFound("{\"movie_results\":[{\"adult\":false,\"id\":12,\"title\":\"x\"}],\"tv_results\":[]}"));
+        Assert.Equal("US", ListedRuntime.ParseCountries("{\"id\":5,\"origin_country\":[\"US\"],\"name\":\"MythBusters\"}"));
+        Assert.Equal("GB,US", ListedRuntime.ParseCountries("{\"origin_country\": [\"gb\", \"US\"]}"));
+        Assert.Equal("", ListedRuntime.ParseCountries("{\"origin_country\":[]}"));
+        Assert.Equal("5", ListedRuntime.ParseFoundShow("{\"movie_results\":[],\"tv_results\":[{\"id\":5,\"origin_country\":[\"US\"]}]}"));
+        Assert.Null(ListedRuntime.ParseFoundShow("{\"movie_results\":[{\"id\":12}],\"tv_results\":[]}"));
+        Assert.NotNull(SpeedUp.Judge(25, "US".Split(','), 1300));
+        Assert.Null(SpeedUp.Judge(25, "GB,US".Split(','), 1300));
         Assert.Null(ListedRuntime.ParseFound("{\"movie_results\":[],\"tv_results\":[{\"id\":5}]}"));
     }
 }

@@ -139,9 +139,14 @@ namespace Emby.MediaHealth.ScheduledTasks
             // Listed runtimes are asked of TMDB with the list of results let go: the answers take a while to come.
             if (state.ListedMinutes == null) state.ListedMinutes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var listedKnown = new Dictionary<string, int>(state.ListedMinutes, StringComparer.OrdinalIgnoreCase);
+            if (state.ShowCountries == null) state.ShowCountries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var showsKnown = new Dictionary<string, string>(state.ShowCountries, StringComparer.OrdinalIgnoreCase);
             Let();
             var listedNew = await AskListedRuntimes(items, listedKnown, cfg.TmdbApiKey, log, ct).ConfigureAwait(false);
+            var showsNew = await AskShowCountries(items, showsKnown, cfg.TmdbApiKey, log, ct).ConfigureAwait(false);
             Hold();
+            foreach (var answer in showsNew) state.ShowCountries[answer.Key] = answer.Value;
+            _showCountries = new Dictionary<string, string>(state.ShowCountries, StringComparer.OrdinalIgnoreCase);
             foreach (var answer in listedNew) state.ListedMinutes[answer.Key] = answer.Value;
             _listed = new Dictionary<string, int>(state.ListedMinutes, StringComparer.OrdinalIgnoreCase);
             var inLibrary = new HashSet<string>(items.Select(i => i.Path), StringComparer.OrdinalIgnoreCase);
@@ -851,6 +856,59 @@ namespace Emby.MediaHealth.ScheduledTasks
             return answers;
         }
 
+        private static volatile Dictionary<string, string> _showCountries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        private static string ShowKey(MediaBrowser.Controller.Entities.TV.Series show)
+        {
+            if (show == null) return null;
+            var id = ProviderId(show, "Tmdb");
+            if (id != null) return "tmdb:" + id;
+            id = ProviderId(show, "Tvdb");
+            if (id != null) return "tvdb:" + id;
+            id = ProviderId(show, "Imdb");
+            return id != null ? "imdb:" + id : null;
+        }
+
+        /// <summary>
+        /// With a TMDB key set: asks where a show comes from, for shows Emby has no country for that have an episode
+        /// at 25 pictures a second. Once per show; the answers are kept.
+        /// </summary>
+        private static async Task<Dictionary<string, string>> AskShowCountries(IEnumerable<BaseItem> items, Dictionary<string, string> known, string key, RunLog log, CancellationToken ct)
+        {
+            var answers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(key)) return answers;
+            var looked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in items)
+            {
+                if (ct.IsCancellationRequested || answers.Count >= 500) break;
+                MediaBrowser.Controller.Entities.TV.Series show;
+                string id;
+                try
+                {
+                    show = (item as Episode)?.Series;
+                    id = ShowKey(show);
+                    if (id == null || known.ContainsKey(id) || looked.Contains(id)) continue;
+                    if (show.ProductionLocations != null && show.ProductionLocations.Any(c => !string.IsNullOrWhiteSpace(c))) { looked.Add(id); continue; }
+                    if (!SpeedUp.Is25(Fps(item))) continue;
+                    looked.Add(id);
+                }
+                catch (Exception) { continue; }
+                try
+                {
+                    answers[id] = await ListedRuntime.ShowCountries(ProviderId(show, "Tmdb"), ProviderId(show, "Tvdb"), ProviderId(show, "Imdb"), key, ct).ConfigureAwait(false);
+                    await Task.Delay(150, ct).ConfigureAwait(false);
+                }
+                catch (ListedRuntime.Unavailable ex)
+                {
+                    log.Warn($"Shows' countries weren't looked up this run: {ex.Message}.");
+                    break;
+                }
+                catch (OperationCanceledException) { break; }
+            }
+            if (answers.Count > 0) log.Info($"Asked TMDB where {answers.Count} show{(answers.Count == 1 ? " comes" : "s come")} from (25 pictures a second, no country in Emby)");
+            return answers;
+        }
+
         /// <summary>A 25 fps copy of a title made where 24 is the speed: a note, from what Emby knows about the item.</summary>
         private static Issue SpedUp(BaseItem item)
         {
@@ -858,7 +916,11 @@ namespace Emby.MediaHealth.ScheduledTasks
             {
                 var fps = Fps(item);
                 if (fps == null) return null;
-                var made = item is Episode ep ? ep.Series?.ProductionLocations : item.ProductionLocations;
+                IEnumerable<string> made = item is Episode ep ? ep.Series?.ProductionLocations : item.ProductionLocations;
+                // A show Emby has no country for: what TMDB said, when it was asked.
+                if (item is Episode e && (made == null || !made.Any(c => !string.IsNullOrWhiteSpace(c)))
+                    && ShowKey(e.Series) is string show && _showCountries.TryGetValue(show, out var codes) && codes.Length > 0)
+                    made = codes.Split(',');
                 var seconds = item.RunTimeTicks.HasValue ? TimeSpan.FromTicks(item.RunTimeTicks.Value).TotalSeconds : 0;
                 var id = RuntimeKey(item);
                 var listed = id != null && _listed.TryGetValue(id, out var minutes) && minutes > 0 ? minutes : (int?)null;

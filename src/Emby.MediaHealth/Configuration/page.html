@@ -39,6 +39,7 @@
         #mediaHealthPage .mh-suggest { margin-top:.3em; font-size:.92em; }
         #mediaHealthPage .mh-job { margin-top:.3em; padding:.2em .5em; border-left:3px solid #52b54b; font-weight:600; }
         #mediaHealthPage .mh-shaperow { display:flex; flex-wrap:wrap; gap:1em; align-items:flex-start; margin:.5em 0; }
+        #mediaHealthPage .mh-shapenav { display:flex; align-items:center; gap:.6em; margin-top:.5em; }
         #mediaHealthPage .mh-shape img { background:#000; }
         #mediaHealthPage .mh-shape .mh-btn { margin-top:.3em; }
         #mediaHealthPage .mh-nfo { white-space:pre-wrap; word-break:break-all; max-height:16em; overflow:auto; margin:.4em 0 0; padding:.5em; background:rgba(0,0,0,.25); font-size:.85em; }
@@ -204,7 +205,7 @@
           <label class="mh-check"><input type="checkbox" name="AutoTrimSilentTail"> Trim silent sound that runs on after the picture ends during the scheduled run</label>
           <div class="mh-help" style="margin-top:-.6em;margin-bottom:1em">Off: those files are only listed, and trimmed with the Fix button. The file is cut where the picture ends. Sound that isn't silent is never trimmed.</div>
           <div class="mh-field"><label>Counts as silent at or below (dB)</label><input type="number" max="0" name="SilentBelowDb"><div class="mh-help">The loudest sample after the picture ends, over every audio track. -50 is quieter than room noise; digital silence is about -91. Closer to 0 trims more.</div></div>
-          <div class="mh-field"><label>TMDB key for listed runtimes (optional)</label><input type="password" name="TmdbApiKey" autocomplete="off"><div class="mh-help">For the "probably sped up to 25 pictures a second" note. Emby doesn't keep a film's listed runtime, so with a key MediaHealth asks TMDB for it, once per film at 25 pictures a second, and compares: 4% short means sped up, the same length means it isn't. Only the film's TMDB or IMDb id is sent. The key is free: themoviedb.org → Settings → API. Empty: nothing is asked, and the note goes by country alone.</div></div>
+          <div class="mh-field"><label>TMDB key for listed runtimes and show countries (optional)</label><input type="password" name="TmdbApiKey" autocomplete="off"><div class="mh-help">For the "probably sped up to 25 pictures a second" note. Emby doesn't keep a film's listed runtime, so with a key MediaHealth asks TMDB for it, once per film at 25 pictures a second, and compares: 4% short means sped up, the same length means it isn't. For shows Emby has no country for, it asks where the show comes from, once per show. Only the film's or show's TMDB, TheTVDB or IMDb id is sent. The key is free: themoviedb.org → Settings → API. Empty: nothing is asked, and the note goes by country alone.</div></div>
           <button is="emby-button" type="submit" class="mh-btn mh-primary">Save</button> <span class="mhSavedNote"></span>
         </form>
       </div>

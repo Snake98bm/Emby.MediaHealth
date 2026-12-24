@@ -151,9 +151,18 @@ define(['loading'], function (loading) {
 
         function shapeBox(f, g, draw) {
             var box = h('div', { class: 'mh-shapes' });
+            // Which moment is shown, and the pictures already fetched: { spot: 1, got: { 1: promise } }.
+            function state() { return shapePreviews[f.Path]; }
             function show(p) {
                 box.innerHTML = '';
-                if (!p.Jpeg) { box.appendChild(h('div', { class: 'mh-help', text: p.Note || 'No picture could be read.' })); return; }
+                var spots = p.Spots || 1, spot = p.Spot || 1;
+                function step(by) { state().spot = (spot - 1 + by + spots) % spots + 1; load(); }
+                var nav = h('div', { class: 'mh-shapenav' }, [
+                    h('button', { type: 'button', class: 'mh-btn mh-small', text: '◀', title: 'The moment before', onclick: function () { step(-1); } }),
+                    h('span', { text: 'Picture ' + spot + ' of ' + spots + (p.At ? ' (at ' + p.At + ')' : '') }),
+                    h('button', { type: 'button', class: 'mh-btn mh-small', text: '▶', title: 'The next moment', onclick: function () { step(1); } })
+                ]);
+                if (!p.Jpeg) { if (p.Spots) box.appendChild(nav); box.appendChild(h('div', { class: 'mh-help', text: p.Note || 'No picture could be read.' })); return; }
                 var high = 150, src = 'data:image/jpeg;base64,' + p.Jpeg;
                 var name = String(f.Path || '').split(/[\\/]/).pop();
                 function figure(label, shape, action) {
@@ -169,19 +178,28 @@ define(['loading'], function (loading) {
                 }
                 var row = [figure('As it plays now (' + p.Width + '×' + p.Height + ', ' + p.Now.toFixed(2) + ':1)', p.Now, null)];
                 (p.Options || []).forEach(function (o) { row.push(figure('At ' + o.Label + ' (' + o.Shape.toFixed(2) + ':1)', o.Shape, o.Action ? o : null)); });
+                box.appendChild(nav);
                 box.appendChild(h('div', { class: 'mh-shaperow' }, row));
-                box.appendChild(h('div', { class: 'mh-help', text: 'Pick the one where faces and round things look right.' + (p.Note ? ' ' + p.Note : '') }));
+                box.appendChild(h('div', { class: 'mh-help', text: 'Pick the one where faces and round things look right. The arrows show other moments of the film.' + (p.Note ? ' ' + p.Note : '') }));
             }
             function load() {
-                box.textContent = 'Reading a picture from the file…';
-                shapePreviews[f.Path] = shapePreviews[f.Path] || getJson('MediaHealth/ShapePreview', { Path: f.Path });
-                shapePreviews[f.Path].then(show, function () { delete shapePreviews[f.Path]; box.textContent = 'Could not read it.'; });
+                var st = state(), spot = st.spot;
+                if (!st.got[spot]) {
+                    if (!box.firstChild) box.textContent = 'Reading a picture from the file…';
+                    else box.style.opacity = '.5';
+                    st.got[spot] = getJson('MediaHealth/ShapePreview', { Path: f.Path, Spot: spot });
+                }
+                st.got[spot].then(function (p) {
+                    box.style.opacity = '';
+                    if (state() === st && st.spot === spot) show(p);
+                }, function () { box.style.opacity = ''; delete st.got[spot]; if (state() === st) box.textContent = 'Could not read it.'; });
             }
             var button = h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Compare shapes side by side', onclick: function () {
-                if (shapePreviews[f.Path]) { delete shapePreviews[f.Path]; box.innerHTML = ''; return; }
+                if (state()) { delete shapePreviews[f.Path]; box.innerHTML = ''; return; }
+                shapePreviews[f.Path] = { spot: 1, got: {} };
                 load();
             } });
-            if (shapePreviews[f.Path]) load();
+            if (state()) load();
             return h('div', { style: 'margin-top:.3em' }, [button, box]);
         }
 

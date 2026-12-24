@@ -47,6 +47,9 @@ namespace Emby.MediaHealth
     public class GetShapePreview : IReturn<ShapePreviewDto>
     {
         public string Path { get; set; }
+
+        /// <summary>Which of the moments to show, 1 to <see cref="ShapePreview.Spots"/>.</summary>
+        public int Spot { get; set; }
     }
 
     public class ShapePreviewDto
@@ -55,6 +58,11 @@ namespace Emby.MediaHealth
         public string Jpeg { get; set; }
         public int Width { get; set; }
         public int Height { get; set; }
+
+        /// <summary>Which moment this is, and of how many ("2 of 5"), with its time in the film.</summary>
+        public int Spot { get; set; }
+        public int Spots { get; set; }
+        public string At { get; set; }
 
         /// <summary>Width over height as the file plays now.</summary>
         public double Now { get; set; }
@@ -644,15 +652,20 @@ namespace Emby.MediaHealth
                     if (video == null || video.width <= 0 || video.height <= 0) return new ShapePreviewDto { Note = "The file's picture couldn't be read." };
                     var sar = Ratio.Parse(video.sample_aspect_ratio) ?? new Ratio(1, 1);
                     var cannot = SarFixer.CannotSetShape(path);
+                    var spot = Math.Min(ShapePreview.Spots, Math.Max(1, request.Spot));
+                    var at = probe.Start + ShapePreview.SecondsAt(spot, probe.Duration);
                     var dto = new ShapePreviewDto
                     {
+                        Spot = spot,
+                        Spots = ShapePreview.Spots,
+                        At = AudioTail.Clock(at - probe.Start),
                         Width = video.width,
                         Height = video.height,
                         Now = Math.Round(video.width * sar.Value / video.height, 3),
                         Note = cannot != null ? "Preview only: " + cannot + "." : null,
                         Options = ShapePreview.Options(video.width).Select(o => new ShapeOptionDto { Label = o.Label, Shape = Math.Round(o.Shape.Value, 3), Action = cannot == null ? o.Action : null }).ToList()
                     };
-                    var (result, bytes) = await runner.RunFfmpegBinary<byte[]>(ShapePreview.FrameArgs(path, probe.Start + probe.Duration / 3), stream =>
+                    var (result, bytes) = await runner.RunFfmpegBinary<byte[]>(ShapePreview.FrameArgs(path, at), stream =>
                     {
                         using (var memory = new System.IO.MemoryStream())
                         {
