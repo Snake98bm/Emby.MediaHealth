@@ -187,6 +187,10 @@ Two fixes that were refused by their own after-check (forum report):
 - **Pixel shape on MP4**: frame sizes like 1916x1036 came out a hair off square again (28801:28800, 32767:32766) and the fixed copy was thrown away. ffmpeg's `-aspect` option rounds the shape to numbers up to 255. The fix now leaves that option out when it can't carry the shape exactly, and tries the other way before giving up.
 - **Silent end trim**: "its picture ends at 0.0s" on a copy that was fine. When no picture was found in the copy's last half minute (another track keeps the file long, or cover art is listed as the first video), that was taken for no picture at all. The last picture is now looked for, and cover art is never taken for the film's video in any test.
 
+## 0.6.4
+
+- **TMDB key: the long "API Read Access Token" works too.** 0.6.3 only took the short 32-character "API Key". Either one can go in the Settings box now.
+
 ## 0.6.3
 
 - **Unusual picture shape: compare side by side, then set it.** Each row has "Compare shapes side by side": one picture from the file, shown as it plays now and at 4:3 (and at 16:9 for a DVD-size picture). Under the one that looks right is a button that sets that shape in the file: a copy without re-encoding, checked, with the original kept as a backup. MKV, MP4 and MOV only; an AVI gets the preview alone. Never done by a scheduled run.
