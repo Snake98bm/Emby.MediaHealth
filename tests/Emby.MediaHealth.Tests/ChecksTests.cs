@@ -568,6 +568,9 @@ public class ChecksTests
         Assert.Equal(100, ListedRuntime.ParseMinutes("{\"id\":12,\"runtime\":100,\"title\":\"Finding Nemo\"}"));
         Assert.Equal(0, ListedRuntime.ParseMinutes("{\"id\":12,\"runtime\":null}"));
         Assert.Equal(0, ListedRuntime.ParseMinutes(""));
+        Assert.False(ListedRuntime.IsToken("0123456789abcdef0123456789abcdef"));
+        Assert.True(ListedRuntime.IsToken("eyJhbGciOiJIUzI1NiJ9." + new string('a', 120) + "." + new string('b', 43)));
+        Assert.False(ListedRuntime.IsToken(null));
         Assert.Equal("12", ListedRuntime.ParseFound("{\"movie_results\":[{\"adult\":false,\"id\":12,\"title\":\"x\"}],\"tv_results\":[]}"));
         Assert.Equal("US", ListedRuntime.ParseCountries("{\"id\":5,\"origin_country\":[\"US\"],\"name\":\"MythBusters\"}"));
         Assert.Equal("GB,US", ListedRuntime.ParseCountries("{\"origin_country\": [\"gb\", \"US\"]}"));

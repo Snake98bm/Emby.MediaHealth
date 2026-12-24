@@ -51,10 +51,10 @@ namespace Emby.MediaHealth.Core
             if (!Digits.IsMatch(tmdbId))
             {
                 if (!Imdb.IsMatch(imdbId)) return 0;
-                tmdbId = ParseFound(await Get($"https://api.themoviedb.org/3/find/{imdbId}?external_source=imdb_id&api_key={Uri.EscapeDataString(key)}", ct).ConfigureAwait(false));
+                tmdbId = ParseFound(await Get($"https://api.themoviedb.org/3/find/{imdbId}?external_source=imdb_id{KeyPart(key, false)}", key, ct).ConfigureAwait(false));
                 if (tmdbId == null) return 0;
             }
-            return ParseMinutes(await Get($"https://api.themoviedb.org/3/movie/{tmdbId}?api_key={Uri.EscapeDataString(key)}", ct).ConfigureAwait(false));
+            return ParseMinutes(await Get($"https://api.themoviedb.org/3/movie/{tmdbId}{KeyPart(key, true)}", key, ct).ConfigureAwait(false));
         }
 
         private static readonly Regex Origin = new Regex("\"origin_country\"\\s*:\\s*\\[([^\\]]*)\\]", RegexOptions.Compiled);
@@ -95,17 +95,33 @@ namespace Emby.MediaHealth.Core
                 if (Digits.IsMatch(tvdbId)) { other = tvdbId; source = "tvdb_id"; }
                 else if (Imdb.IsMatch(imdbId)) { other = imdbId; source = "imdb_id"; }
                 else return "";
-                tmdbId = ParseFoundShow(await Get($"https://api.themoviedb.org/3/find/{other}?external_source={source}&api_key={Uri.EscapeDataString(key)}", ct).ConfigureAwait(false));
+                tmdbId = ParseFoundShow(await Get($"https://api.themoviedb.org/3/find/{other}?external_source={source}{KeyPart(key, false)}", key, ct).ConfigureAwait(false));
                 if (tmdbId == null) return "";
             }
-            return ParseCountries(await Get($"https://api.themoviedb.org/3/tv/{tmdbId}?api_key={Uri.EscapeDataString(key)}", ct).ConfigureAwait(false));
+            return ParseCountries(await Get($"https://api.themoviedb.org/3/tv/{tmdbId}{KeyPart(key, true)}", key, ct).ConfigureAwait(false));
         }
 
-        // No message from here ever holds the address: the key is in it.
-        private static async Task<string> Get(string url, CancellationToken ct)
+        /// <summary>
+        /// TMDB gives two keys and both work: the short "API Key" goes in the address, the long "API Read Access
+        /// Token" (three parts with dots between) goes in a header.
+        /// </summary>
+        public static bool IsToken(string key) => (key ?? "").Trim().Length > 60 && key.Split('.').Length == 3;
+
+        private static string KeyPart(string key, bool first) =>
+            IsToken(key) ? "" : (first ? "?" : "&") + "api_key=" + Uri.EscapeDataString(key);
+
+        // No message from here ever holds the address or the header: the key is in it.
+        private static async Task<string> Get(string url, string key, CancellationToken ct)
         {
             HttpResponseMessage response;
-            try { response = await Http.GetAsync(url, ct).ConfigureAwait(false); }
+            try
+            {
+                using (var request = new HttpRequestMessage(HttpMethod.Get, url))
+                {
+                    if (IsToken(key)) request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key.Trim());
+                    response = await Http.SendAsync(request, ct).ConfigureAwait(false);
+                }
+            }
             catch (HttpRequestException) { throw new Unavailable("TMDB couldn't be reached"); }
             catch (TaskCanceledException) when (!ct.IsCancellationRequested) { throw new Unavailable("TMDB didn't answer in time"); }
             using (response)
