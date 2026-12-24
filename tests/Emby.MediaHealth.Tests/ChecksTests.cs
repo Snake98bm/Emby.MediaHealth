@@ -73,6 +73,25 @@ public class ChecksTests
     }
 
     [Fact]
+    public void A_25_fps_copy_of_a_title_made_at_24_is_noted_and_others_are_left_alone()
+    {
+        var us = new[] { "United States of America" };
+        var note = SpeedUp.Judge(25, us, 7217);
+        Assert.Equal(Kinds.SpedUp25, note.Kind);
+        Assert.Contains("5:0", note.Detail);   // about five minutes shorter on a two-hour film
+        Assert.NotNull(SpeedUp.Judge(50, new[] { "Canada", "Japan" }, 1300));
+        // Its own speed, a British or co-produced title, or no country known: nothing is said.
+        Assert.Null(SpeedUp.Judge(23.976, us, 7217));
+        Assert.Null(SpeedUp.Judge(29.97, us, 7217));
+        Assert.Null(SpeedUp.Judge(25, new[] { "United Kingdom" }, 3000));
+        Assert.Null(SpeedUp.Judge(25, new[] { "United States of America", "United Kingdom" }, 3000));
+        Assert.Null(SpeedUp.Judge(25, new string[0], 3000));
+        Assert.Null(SpeedUp.Judge(null, us, 3000));
+        Assert.Equal("quality", Kinds.Category(Kinds.SpedUp25));
+        Assert.False(MediaRemover.CanDelete(Kinds.SpedUp25));
+    }
+
+    [Fact]
     public void Old_avi_mp3_packet_errors_are_not_picture_errors()
     {
         // Fun and Fancy Free, Make Mine Music, Barnyard 2 in the scan.

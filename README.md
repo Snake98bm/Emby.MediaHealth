@@ -189,6 +189,7 @@ Two fixes that were refused by their own after-check (forum report):
 
 ## 0.6.2
 
+- **New note: "Probably sped up to 25 pictures a second".** A film or show shot at 24 that was put out for European TV by playing it faster runs about 4% short and sounds a little higher. MediaHealth lists a file when it runs at 25 (or 50) pictures a second and Emby says the title was made only in countries where film and TV run at 24 (the United States, Canada, Japan and a few more). A title made or co-made elsewhere, or with no country in Emby, is left alone. It is a note under "Short or low quality": nothing is fixed, because slowing it down would mean re-encoding the sound. It comes from what Emby knows, so no file is read again for it.
 - **Fixed: a trim or pixel-shape fix refused a good copy** with "its picture ends at ...s, earlier than the original's", then worked on a later try. The check after the fix looked for the last picture with a jump to the end of the copy, and on some files that came back short. Before a copy is refused for that reason, its picture is now read from start to end once.
 - **Fixed: old files with Vorbis sound listed under "Picture errors near start or end"** although they play ("Not a Vorbis I audio packet"). That is the sound track skipping its first packets, like the MP3 "Header missing" of old AVIs, and no longer counts. Files listed for it are read again by themselves at the next run and drop off.
 
