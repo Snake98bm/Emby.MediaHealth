@@ -81,6 +81,9 @@ namespace Emby.MediaHealth
 
         /// <summary>The Action to send to /MediaHealth/Fix; null when this file can't be fixed here.</summary>
         public string Action { get; set; }
+
+        /// <summary>The file is an AVI: the button copies it into an MKV with this shape.</summary>
+        public bool ToMkv { get; set; }
     }
 
     [Route("/MediaHealth/Nfo", "GET", Summary = "The text of the .nfo a finding is about", IsHidden = true)]
@@ -599,11 +602,16 @@ namespace Emby.MediaHealth
                 // One file, from the button under its preview, and only a file listed with an unusual picture shape.
                 var one = paths.Where(p => state.Results.TryGetValue(p, out var r) && r.Issues.Any(i => i.Kind == Kinds.DarOdd)).Take(1).ToList();
                 if (one.Count == 0) return Build(false, "Nothing to fix: that file isn't listed with an unusual picture shape. Click Refresh.");
-                var cannot = SarFixer.CannotSetShape(one[0]);
+                var avi = SarFixer.IsAvi(one[0]);
+                // (Whether the AVI's video can go into an MKV is looked at when the job reads the file.)
+                var cannot = avi ? SarFixer.CannotMakeMkv(one[0], null, Plugin.Backups) : SarFixer.CannotSetShape(one[0]);
                 if (cannot != null) return Build(false, "Not changed: " + cannot + ".");
                 Plugin.QueueFixes(one.Select(p => new KeyValuePair<string, FixWhat>(p, shape)));
                 _tasks.QueueScheduledTask<FixMediaTask>();
-                return Build(false, $"Setting the picture shape to {(shape == FixWhat.Shape169 ? "16:9" : "4:3")}, started at {DateTime.Now:HH:mm}. The file is copied with a backup, not re-encoded.");
+                var to = shape == FixWhat.Shape169 ? "16:9" : "4:3";
+                return Build(false, avi
+                    ? $"Copying the AVI into an MKV shown at {to}, started at {DateTime.Now:HH:mm}. Nothing is re-encoded, and the AVI is kept as the backup."
+                    : $"Setting the picture shape to {to}, started at {DateTime.Now:HH:mm}. The file is copied with a backup, not re-encoded.");
             }
             if (request.Kind == Kinds.EpisodeMismatch)
             {
@@ -651,7 +659,8 @@ namespace Emby.MediaHealth
                     var video = probe?.MainVideo;
                     if (video == null || video.width <= 0 || video.height <= 0) return new ShapePreviewDto { Note = "The file's picture couldn't be read." };
                     var sar = Ratio.Parse(video.sample_aspect_ratio) ?? new Ratio(1, 1);
-                    var cannot = SarFixer.CannotSetShape(path);
+                    var avi = SarFixer.IsAvi(path);
+                    var cannot = avi ? SarFixer.CannotMakeMkv(path, probe, Plugin.Backups) : SarFixer.CannotSetShape(path);
                     var spot = Math.Min(ShapePreview.Spots, Math.Max(1, request.Spot));
                     var at = probe.Start + ShapePreview.SecondsAt(spot, probe.Duration);
                     var dto = new ShapePreviewDto
@@ -662,8 +671,9 @@ namespace Emby.MediaHealth
                         Width = video.width,
                         Height = video.height,
                         Now = Math.Round(video.width * sar.Value / video.height, 3),
-                        Note = cannot != null ? "Preview only: " + cannot + "." : null,
-                        Options = ShapePreview.Options(video.width).Select(o => new ShapeOptionDto { Label = o.Label, Shape = Math.Round(o.Shape.Value, 3), Action = cannot == null ? o.Action : null }).ToList()
+                        Note = cannot != null ? "Preview only: " + cannot + "."
+                            : avi ? "An AVI can't hold a picture shape, so the button copies it into an MKV with the shape set. Nothing is re-encoded, and the AVI is kept as the backup: Restore puts it back." : null,
+                        Options = ShapePreview.Options(video.width).Select(o => new ShapeOptionDto { Label = o.Label, Shape = Math.Round(o.Shape.Value, 3), Action = cannot == null ? o.Action : null, ToMkv = avi && cannot == null }).ToList()
                     };
                     var (result, bytes) = await runner.RunFfmpegBinary<byte[]>(ShapePreview.FrameArgs(path, at), stream =>
                     {
@@ -844,7 +854,7 @@ namespace Emby.MediaHealth
             Plugin.ApplyIgnores(state, false);
             var fixWaiting = (FixMediaTask.Next ?? new List<string>()).Concat(Plugin.WaitingFixes(false)).ToList();
             var recheckWaiting = (FixMediaTask.RecheckNext ?? new List<string>()).Concat(Plugin.WaitingFixes(true)).ToList();
-            var waiting = fixWaiting.Concat(recheckWaiting).ToList();
+            var waiting = fixWaiting.Concat(Plugin.WaitingDeletes()).Concat(recheckWaiting).ToList();
             var queues = new List<QueueDto>();
             void Queue(string name, string now, List<string> next, int count)
             {
@@ -855,6 +865,8 @@ namespace Emby.MediaHealth
             Queue("Deep check", CheckMediaTask.DeepNow, null, 0);
             Queue("Re-check", FixMediaTask.RecheckNow, recheckWaiting, recheckWaiting.Count);
             Queue("Fix", FixMediaTask.Now, fixWaiting, fixWaiting.Count);
+            var deleteWaiting = Plugin.WaitingDeletes();
+            Queue("Delete", FixWork.DeleteNow, deleteWaiting, deleteWaiting.Count);
             var running = IsRunning<CheckMediaTask>();
             var worker = _tasks.ScheduledTasks.FirstOrDefault(w => w.ScheduledTask is CheckMediaTask);
             var status = running
@@ -919,9 +931,9 @@ namespace Emby.MediaHealth
             return new ResultsDto
             {
                 Status = status,
-                Running = running || IsRunning<FixMediaTask>() || FixMediaTask.Now != null,
+                Running = running || IsRunning<FixMediaTask>() || FixMediaTask.Now != null || FixWork.DeleteNow != null,
                 FixStatus = FixMediaTask.LastResult,
-                FixNow = FixMediaTask.Now ?? FixMediaTask.RecheckNow,
+                FixNow = FixMediaTask.Now ?? FixWork.DeleteNow ?? FixMediaTask.RecheckNow,
                 Queues = queues,
                 FixNext = waiting.Take(15).ToList(),
                 FixNextCount = waiting.Count,

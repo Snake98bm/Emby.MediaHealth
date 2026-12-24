@@ -73,6 +73,82 @@ namespace Emby.MediaHealth.Core
                 : "only MKV, MP4 and MOV files can carry a picture shape reliably (an AVI can't): replace the file, or convert it to MKV first";
         }
 
+        /// <summary>An AVI: it can't carry a picture shape, so its tracks are copied into an MKV that can.</summary>
+        public static bool IsAvi(string path) => FfmpegArgs.MuxerFor(path) == "avi";
+
+        /// <summary>The MKV an AVI is copied into: the same name, so subtitles, the .nfo and pictures named after it still fit.</summary>
+        public static string MkvFor(string path) => Path.ChangeExtension(path, ".mkv");
+
+        /// <summary>Why this AVI can't be copied into an MKV with a shape set; null when it can.</summary>
+        public static string CannotMakeMkv(string path, Probe probe, BackupMode mode, Func<string, bool> exists = null)
+        {
+            if (!IsAvi(path)) return "only an AVI is copied into an MKV";
+            if (mode == BackupMode.None)
+                return "backups are off, and the AVI is the only way back from an MKV copy: turn backups on (Backups tab) first";
+            var mkv = MkvFor(path);
+            if ((exists ?? File.Exists)(mkv)) return "there is already a file named " + Path.GetFileName(mkv) + " next to it";
+            var video = probe?.MainVideo;
+            // An AVI has no place for the order B-frames are shown in. ffmpeg works it out for DivX and Xvid; for
+            // H.264 and HEVC a plain copy would get the picture's timing wrong.
+            if (video != null && (video.codec_name == "h264" || video.codec_name == "hevc") && video.has_b_frames > 0)
+                return "this AVI holds " + (video.codec_name == "h264" ? "H.264" : "HEVC") + " video with B-frames: a copy into an MKV would get its picture timing wrong, so replace the file instead";
+            return null;
+        }
+
+        /// <summary>
+        /// For the copy of an AVI into an MKV: times are worked out for packets that have none (an AVI stores none),
+        /// and DivX "packed" B-frames are unpacked, which an MKV needs.
+        /// </summary>
+        public static readonly string[] AviInputArgs = { "-fflags", "+genpts" };
+
+        public static IList<string> MkvArgs(string codec, int width, int height, Ratio shape)
+        {
+            var args = ShapeArgs(codec, width, height, shape);
+            if (codec == "mpeg4") { args.Add("-bsf:V:0"); args.Add("mpeg4_unpack_bframes"); }
+            return args;
+        }
+
+        /// <summary>Writes an MKV copy of an AVI, shown at <paramref name="shape"/>, next to it and checks it against the AVI.</summary>
+        public async Task<(string Temp, string Problem)> MakeMkvCopy(string path, Probe before, Ratio shape, TimeSpan timeout, CancellationToken ct)
+        {
+            var video = before.MainVideo;
+            var temp = path + Leftovers.TempSuffix;
+            var failed = await TrackCopy.Run(_ffmpeg, path, temp, before, MkvArgs(video.codec_name, video.width, video.height, shape),
+                MaxReadMBps?.Invoke() ?? 0, timeout, ct, "matroska", AviInputArgs).ConfigureAwait(false);
+            if (failed != null) return (null, failed);
+            // (An MKV is a little smaller than the AVI it came from: less wrapping around each frame.)
+            var problem = await Verify(path, temp, before, PixelShapeFor(video.width, video.height, shape), timeout, ct, shape, 0.9).ConfigureAwait(false);
+            if (problem == null)
+            {
+                var after = await _checker.ProbeFile(temp, timeout, ct).ConfigureAwait(false);
+                problem = SyncProblem(before, after);
+            }
+            if (problem != null)
+            {
+                BackupManager.TryDelete(temp);
+                return (null, "the MKV copy failed its check, the AVI was left alone: " + problem);
+            }
+            return (temp, null);
+        }
+
+        /// <summary>Sound and picture must start as far apart in the copy as in the original (within a fifth of a second).</summary>
+        public static string SyncProblem(Probe before, Probe after)
+        {
+            double? Gap(Probe p)
+            {
+                var v = p?.MainVideo;
+                var a = p?.streams?.FirstOrDefault(s => s.codec_type == "audio");
+                if (v == null || a == null) return null;
+                return double.TryParse(v.start_time, NumberStyles.Float, CultureInfo.InvariantCulture, out var vs)
+                    && double.TryParse(a.start_time, NumberStyles.Float, CultureInfo.InvariantCulture, out var @as) ? vs - @as : (double?)null;
+            }
+            var was = Gap(before);
+            var now = Gap(after);
+            if (was == null || now == null) return null;
+            return Math.Abs(now.Value - was.Value) <= 0.2 ? null
+                : string.Format(CultureInfo.InvariantCulture, "sound and picture would be {0:0.00} s apart", Math.Abs(now.Value - was.Value));
+        }
+
         /// <summary>The pixel shape that shows a picture of this size at <paramref name="shape"/>.</summary>
         public static Ratio PixelShapeFor(int width, int height, Ratio shape) => new Ratio(shape.Num * height, shape.Den * width);
 
@@ -166,7 +242,8 @@ namespace Emby.MediaHealth.Core
         }
 
         /// <param name="shape">Set for a picture shape asked for by eye: the copy must show at it (within 1%), however its pixel shape is spelled.</param>
-        private async Task<string> Verify(string original, string temp, Probe before, Ratio target, TimeSpan timeout, CancellationToken ct, Ratio? shape = null)
+        private async Task<string> Verify(string original, string temp, Probe before, Ratio target, TimeSpan timeout, CancellationToken ct, Ratio? shape = null,
+            double smallest = 0.95)
         {
             var after = await _checker.ProbeFile(temp, timeout, ct).ConfigureAwait(false);
             if (after == null) return "ffprobe can't read the fixed copy";
@@ -185,7 +262,7 @@ namespace Emby.MediaHealth.Core
                 return string.Format(CultureInfo.InvariantCulture, "its picture ends at {0:F1}s, earlier than the original's {1:F1}s",
                     (newEnd ?? after.Start) - after.Start, end.Value - before.Start);
             long a = new FileInfo(original).Length, b = new FileInfo(temp).Length;
-            if (b < a * 0.95) return $"the fixed copy is much smaller ({a} -> {b} bytes)";
+            if (b < a * smallest) return $"the fixed copy is much smaller ({a} -> {b} bytes)";
             var v = after.MainVideo;
             var container = Ratio.Parse(v?.sample_aspect_ratio) ?? new Ratio(1, 1);
             if (shape.HasValue)

@@ -81,7 +81,7 @@ define(['loading'], function (loading) {
                 Array.prototype.forEach.call(qbox.querySelectorAll('.mh-qnext'), function (x) { tops[x.getAttribute('data-q')] = x.scrollTop; });
                 qbox.textContent = '';
                 queues.forEach(function (q) {
-                    var parts = [h('div', {}, [h('b', { text: q.Name + ': ' }), q.Now || 'waiting for a free slot'])];
+                    var parts = [h('div', {}, [h('b', { text: q.Name + ': ' }), q.Now || (q.Name === 'Delete' ? 'waiting for another job to let go of the file' : 'waiting for a free slot')])];
                     if (q.NextCount) {
                         var lines = (q.Next || []).map(function (w, i) { return h('div', { text: (i + 1) + '. ' + w }); });
                         if (q.NextCount > lines.length) lines.push(h('div', { text: lines.length ? '… and ' + (q.NextCount - lines.length) + ' more' : q.NextCount + ' files waiting' }));
@@ -153,49 +153,113 @@ define(['loading'], function (loading) {
             var box = h('div', { class: 'mh-shapes' });
             // Which moment is shown, and the pictures already fetched: { spot: 1, got: { 1: promise } }.
             function state() { return shapePreviews[f.Path]; }
+            // The large view: one dark layer over the whole window, shared by all rows; Esc, the X or a click beside
+            // the pictures closes it.
+            function layer(make) {
+                var l = document.getElementById('mhShapeLayer');
+                if (!l && make) {
+                    l = h('div', { id: 'mhShapeLayer', class: 'mh-shapelayer' });
+                    document.body.appendChild(l);
+                }
+                return l;
+            }
+            function small() {
+                var st = state();
+                if (st) st.big = false;
+                var l = layer(false);
+                if (l) l.parentNode.removeChild(l);
+                document.removeEventListener('keydown', onKey);
+                if (st) load();
+            }
+            function onKey(e) { if (e.key === 'Escape') small(); }
             function show(p) {
+                var big = !!(state() && state().big);
+                var into = box;
                 box.innerHTML = '';
+                if (big) {
+                    var l = layer(true);
+                    l.innerHTML = '';
+                    l.onclick = function (e) { if (e.target === l) small(); };
+                    document.removeEventListener('keydown', onKey);
+                    document.addEventListener('keydown', onKey);
+                    into = h('div', { class: 'mh-shapebig' });
+                    into.appendChild(h('button', { type: 'button', class: 'mh-btn mh-small mh-shapeclose', text: '✕ Close', onclick: small }));
+                    into.appendChild(h('div', { style: 'font-weight:600;word-break:break-all', text: String(f.Path || '').split(/[\\/]/).pop() }));
+                    l.appendChild(into);
+                    box.appendChild(h('div', { class: 'mh-help', text: 'Shown large.' }));
+                }
                 var spots = p.Spots || 1, spot = p.Spot || 1;
-                function step(by) { state().spot = (spot - 1 + by + spots) % spots + 1; load(); }
+                function step(by) { state().spot = (state().spot - 1 + by + spots) % spots + 1; load(); }
                 var nav = h('div', { class: 'mh-shapenav' }, [
                     h('button', { type: 'button', class: 'mh-btn mh-small', text: '◀', title: 'The moment before', onclick: function () { step(-1); } }),
                     h('span', { text: 'Picture ' + spot + ' of ' + spots + (p.At ? ' (at ' + p.At + ')' : '') }),
                     h('button', { type: 'button', class: 'mh-btn mh-small', text: '▶', title: 'The next moment', onclick: function () { step(1); } })
                 ]);
-                if (!p.Jpeg) { if (p.Spots) box.appendChild(nav); box.appendChild(h('div', { class: 'mh-help', text: p.Note || 'No picture could be read.' })); return; }
-                var high = 150, src = 'data:image/jpeg;base64,' + p.Jpeg;
+                if (!p.Jpeg) { if (p.Spots) into.appendChild(nav); into.appendChild(h('div', { class: 'mh-help', text: p.Note || 'No picture could be read.' })); return; }
+                var src = 'data:image/jpeg;base64,' + p.Jpeg;
+                // Small: 150 high. Large: as high as fits with every shape side by side in one row.
+                var high = 150;
+                var wide = p.Now + (p.Options || []).reduce(function (sum, o) { return sum + o.Shape; }, 0);
+                var gaps = 16 * (p.Options || []).length + 80;
+                // Small: all shapes in one row where the column is wide enough for them at 100 high or more.
+                var room = box.clientWidth || 0;
+                if (!big && room > 0) high = Math.max(100, Math.min(150, Math.floor((room - 16 * (p.Options || []).length) / wide)));
+                if (big) {
+                    high = Math.max(150, Math.floor(Math.min(window.innerHeight - 260, (window.innerWidth - gaps) / wide)));
+                }
+                else nav.appendChild(h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Make big', title: 'Shows the pictures as large as the window allows', onclick: function () { state().big = true; load(); } }));
                 var name = String(f.Path || '').split(/[\\/]/).pop();
                 function figure(label, shape, action) {
                     var parts = [
-                        h('img', { src: src, alt: label, style: 'display:block;height:' + high + 'px;width:' + Math.round(high * shape) + 'px' }),
+                        h('img', { src: src, alt: label, title: big ? '' : 'Click to make it big', style: 'display:block;height:' + high + 'px;width:' + Math.round(high * shape) + 'px' + (big ? '' : ';cursor:zoom-in'), onclick: big ? null : function () { state().big = true; load(); } }),
                         h('div', { class: 'mh-help', text: label })
                     ];
-                    if (action) parts.push(h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Set to ' + action.Label, title: 'Writes a copy shown at this shape (no re-encode), checks it, and keeps the original as a backup', onclick: function () {
-                        if (!window.confirm('Set the picture shape of this file to ' + action.Label + '?\n' + name + '\nThe video is copied, not re-encoded, and the original is kept as a backup.')) return;
+                    if (action) parts.push(h('button', { type: 'button', class: 'mh-btn mh-small', text: (action.ToMkv ? 'Make MKV at ' : 'Set to ') + action.Label, title: action.ToMkv ? 'Copies the AVI into an MKV shown at this shape (no re-encode), checks it, and keeps the AVI as a backup' : 'Writes a copy shown at this shape (no re-encode), checks it, and keeps the original as a backup', onclick: function () {
+                        if (!window.confirm(action.ToMkv
+                            ? 'Copy this AVI into an MKV shown at ' + action.Label + '?\n' + name + '\nNothing is re-encoded. The AVI is kept as a backup, and Restore puts it back.'
+                            : 'Set the picture shape of this file to ' + action.Label + '?\n' + name + '\nThe video is copied, not re-encoded, and the original is kept as a backup.')) return;
                         post('MediaHealth/Fix', { Paths: f.Path, Kind: g.Kind, Action: action.Action }).then(draw);
                     } }));
                     return h('div', { class: 'mh-shape' }, parts);
                 }
                 var row = [figure('As it plays now (' + p.Width + '×' + p.Height + ', ' + p.Now.toFixed(2) + ':1)', p.Now, null)];
                 (p.Options || []).forEach(function (o) { row.push(figure('At ' + o.Label + ' (' + o.Shape.toFixed(2) + ':1)', o.Shape, o.Action ? o : null)); });
-                box.appendChild(nav);
-                box.appendChild(h('div', { class: 'mh-shaperow' }, row));
-                box.appendChild(h('div', { class: 'mh-help', text: 'Pick the one where faces and round things look right. The arrows show other moments of the film.' + (p.Note ? ' ' + p.Note : '') }));
+                into.appendChild(nav);
+                into.appendChild(h('div', { class: 'mh-shaperow' + (big ? ' mh-shaperow-big' : '') }, row));
+                into.appendChild(h('div', { class: 'mh-help', text: 'Pick the one where faces and round things look right. The arrows show other moments of the film.' + (p.Note ? ' ' + p.Note : '') }));
+            }
+            function fetchSpot(st, spot) {
+                return st.got[spot] || (st.got[spot] = getJson('MediaHealth/ShapePreview', { Path: f.Path, Spot: spot }));
+            }
+            // Once the first picture is in, the others are fetched too, two at a time, so the arrows switch at once.
+            function fetchRest(st, spots) {
+                if (st.all) return;
+                st.all = true;
+                var next = 1;
+                function more() {
+                    while (next <= spots && st.got[next]) next++;
+                    if (next > spots || shapePreviews[f.Path] !== st) return;
+                    fetchSpot(st, next).then(more, more);
+                }
+                more();
+                more();
             }
             function load() {
                 var st = state(), spot = st.spot;
                 if (!st.got[spot]) {
                     if (!box.firstChild) box.textContent = 'Reading a picture from the file…';
-                    else box.style.opacity = '.5';
-                    st.got[spot] = getJson('MediaHealth/ShapePreview', { Path: f.Path, Spot: spot });
+                    else { box.style.opacity = '.5'; var busy = layer(false); if (busy) busy.style.opacity = '.85'; }
+                    fetchSpot(st, spot);
                 }
                 st.got[spot].then(function (p) {
                     box.style.opacity = '';
+                    var busy = layer(false); if (busy) busy.style.opacity = '';
+                    if (p && p.Jpeg && p.Spots > 1) fetchRest(st, p.Spots);
                     if (state() === st && st.spot === spot) show(p);
                 }, function () { box.style.opacity = ''; delete st.got[spot]; if (state() === st) box.textContent = 'Could not read it.'; });
             }
             var button = h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Compare shapes side by side', onclick: function () {
-                if (state()) { delete shapePreviews[f.Path]; box.innerHTML = ''; return; }
+                if (state()) { small(); delete shapePreviews[f.Path]; box.innerHTML = ''; return; }
                 shapePreviews[f.Path] = { spot: 1, got: {} };
                 load();
             } });
@@ -714,6 +778,6 @@ define(['loading'], function (loading) {
         el('mhUpdateInstall').addEventListener('click', function () { post('MediaHealth/Update', { Install: true }).then(drawUpdate); });
 
         view.addEventListener('viewshow', function () { loadSettings(); refresh(); loadUpdate(); });
-        view.addEventListener('viewhide', function () { clearTimeout(timer); clearTimeout(updateTimer); });
+        view.addEventListener('viewhide', function () { clearTimeout(timer); clearTimeout(updateTimer); var l = document.getElementById('mhShapeLayer'); if (l) l.parentNode.removeChild(l); Object.keys(shapePreviews).forEach(function (k) { shapePreviews[k].big = false; }); });
     };
 });

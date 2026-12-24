@@ -259,6 +259,12 @@ namespace Emby.MediaHealth.ScheduledTasks
             Func<int> cap = () => plugin.Configuration.LimitFixSpeed ? plugin.ReadCapMBps() : 0;
             var runner = new FixRunner(checker, new SarFixer(ffmpeg, checker) { MaxReadMBps = cap }, log, new TailTrimmer(ffmpeg, checker) { MaxReadMBps = cap })
             { SilentBelowDb = plugin.Configuration.SilentBelowDb, Gate = plugin.StateGate, Other = plugin.OtherPlugins, LibraryFolders = LibraryFolders };
+            // A file under a new name (an AVI's MKV) is only known to Emby after a scan.
+            runner.Renamed = (from, to) =>
+            {
+                try { _library.QueueLibraryScan(); }
+                catch (Exception ex) { log.Warn($"Emby couldn't be asked to scan the library ({ex.Message}): run Scan Library Files so it finds {to}."); }
+            };
             var n = 0;
             // Episode renames first, all together: a season's numbers shift along, so they are one piece of work.
             var episodes = fixes.Where(f => f.Value.HasFlag(FixWhat.Episode)).Select(f => f.Key).ToList();
@@ -534,8 +540,8 @@ namespace Emby.MediaHealth.ScheduledTasks
         internal static Func<FixWork> Create;
 
         /// <summary>
-        /// Called on every Fix click. A delete, a rename, a re-match or an .nfo fix takes a moment, so it is in no
-        /// queue: it is done here at once, whatever else is running. The list of results is shared with the jobs
+        /// Called on every Fix click. A rename, a re-match or an .nfo fix takes a moment, so it is in no queue: it is
+        /// done here at once, whatever else is running. Deletes go to their own queue (<see cref="DeleteQueue"/>). The list of results is shared with the jobs
         /// that run, so it is touched only under <see cref="Plugin.StateGate"/>. A file in a folder another job is
         /// working in right now is left for the fix queue, which waits for that job to let go.
         /// </summary>
@@ -553,6 +559,96 @@ namespace Emby.MediaHealth.ScheduledTasks
                 }
                 catch (Exception) { }
             });
+            Task.Run(async () =>
+            {
+                try { await DeleteQueue(plugin, make).ConfigureAwait(false); }
+                catch (Exception) { }
+            });
+        }
+
+        // ---- Deletes: a queue of their own, one file at a time, beside whatever fix or re-check is running
+
+        /// <summary>The file the delete queue is on; null when it has nothing in hand.</summary>
+        internal static volatile string DeleteNow;
+        private static int _deleteQueueRuns;
+
+        /// <summary>How long the queue waits before it looks again at deletes whose files another job is working on.</summary>
+        internal static TimeSpan DeleteRetry = TimeSpan.FromSeconds(2);
+
+        /// <summary>
+        /// Does the waiting deletes one by one. A delete doesn't wait for a fix or a re-check of another file; one whose
+        /// own file is being fixed, checked or restored right now waits until that job lets go of it.
+        /// </summary>
+        internal static async Task DeleteQueue(Plugin plugin, Func<FixWork> make)
+        {
+            do
+            {
+                if (Interlocked.CompareExchange(ref _deleteQueueRuns, 1, 0) != 0) return;
+                try
+                {
+                    while (true)
+                    {
+                        var path = plugin.TakeDelete(p => plugin.Claims.TryClaim(p), out var left);
+                        if (path == null)
+                        {
+                            if (!left) break;
+                            await Task.Delay(DeleteRetry).ConfigureAwait(false);
+                            continue;
+                        }
+                        try
+                        {
+                            DeleteNow = "Deleting " + path;
+                            make().DeleteOne(plugin, path);
+                        }
+                        catch (Exception) { }
+                        finally
+                        {
+                            plugin.Claims.Release(path);
+                            plugin.FixDone(path);
+                            DeleteNow = null;
+                        }
+                    }
+                }
+                finally { Interlocked.Exchange(ref _deleteQueueRuns, 0); }
+                // A click that came in just as the queue ended is taken up by another round.
+            } while (plugin.WaitingDeletes().Count > 0);
+        }
+
+        private void DeleteOne(Plugin plugin, string path)
+        {
+            var state = plugin.AcquireState();
+            try
+            {
+                using (var log = new RunLog(plugin.LogDirectory, Plugin.RunLogPrefix + "-fix", _emby))
+                {
+                    int ok = 0, failed = 0;
+                    var prepared = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    try
+                    {
+                        var ready = new List<string> { path };
+                        if (plugin.Backups == BackupMode.BackupFolder)
+                        {
+                            // The copy to the backup folder takes minutes: made before the list of results is held.
+                            var no = PrepareDeletes(plugin, state, ready, prepared);
+                            foreach (var x in no) { failed++; log.Warn($"Not deleted {x.Key}: {x.Value}"); }
+                            ready = ready.Where(p => !no.ContainsKey(p)).ToList();
+                        }
+                        if (ready.Count > 0) lock (plugin.StateGate) DeleteFiles(plugin, state, ready, log, ref ok, ref failed, prepared);
+                    }
+                    catch (Exception ex)
+                    {
+                        failed++;
+                        log.Warn($"Not deleted {path}: {ex.Message}");
+                    }
+                    finally
+                    {
+                        foreach (var copy in prepared.Values) BackupManager.TryDelete(copy);
+                    }
+                    FixMediaTask.LastResult = $"{DateTime.Now:d MMM HH:mm}: {ok} deleted, {failed} not deleted" + (failed > 0 ? $" (see log {log.FileName})" : "") + ".";
+                    log.Summary(FixMediaTask.LastResult);
+                }
+            }
+            finally { plugin.ReleaseState(); }
         }
 
         private void RunQuick(Plugin plugin, HealthState state)

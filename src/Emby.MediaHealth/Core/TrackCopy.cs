@@ -42,12 +42,17 @@ namespace Emby.MediaHealth.Core
         /// <param name="probe">The original; null (an unknown file) copies its tracks with no special care.</param>
         /// <param name="own">The fix's own output options.</param>
         /// <param name="fastStart">MP4 and MOV: the index goes to the front, as in the original.</param>
-        public static IList<string> Args(string input, string output, Probe probe, IEnumerable<string> own, IList<Cover> covers = null, bool fastStart = false)
+        /// <param name="toMuxer">The copy's container when it isn't the original's (an AVI copied into an MKV).</param>
+        /// <param name="inputArgs">Options for reading the original, placed before it.</param>
+        public static IList<string> Args(string input, string output, Probe probe, IEnumerable<string> own, IList<Cover> covers = null, bool fastStart = false,
+            string toMuxer = null, IEnumerable<string> inputArgs = null)
         {
-            var muxer = FfmpegArgs.MuxerFor(input);
+            var muxer = toMuxer ?? FfmpegArgs.MuxerFor(input);
             // -xerror: a read that fails part way (the share drops) ends ffmpeg with a failure instead of a short file.
             // -copy_unknown: a data stream of unknown kind is carried, not a reason to fail.
-            var args = new List<string> { "-nostdin", "-hide_banner", "-v", "error", "-xerror", "-copy_unknown", "-y", "-i", input, "-map", "0" };
+            var args = new List<string> { "-nostdin", "-hide_banner", "-v", "error", "-xerror", "-copy_unknown", "-y" };
+            if (inputArgs != null) args.AddRange(inputArgs);
+            args.AddRange(new[] { "-i", input, "-map", "0" });
             var left = LeftOut(probe, muxer);
             foreach (var index in left) args.AddRange(new[] { "-map", "-0:" + index });
             args.AddRange(new[] { "-c", "copy", "-map_metadata", "0", "-map_chapters", "0" });
@@ -67,14 +72,14 @@ namespace Emby.MediaHealth.Core
         /// <summary>Makes the copy: covers written out first, then ffmpeg under the read cap (without it on an ffmpeg too old for that).</summary>
         /// <returns>null when <paramref name="temp"/> was written, else why not (nothing is left behind then).</returns>
         public static async Task<string> Run(FfmpegRunner ffmpeg, string path, string temp, Probe before, IEnumerable<string> own, int capMBps,
-            TimeSpan timeout, CancellationToken ct)
+            TimeSpan timeout, CancellationToken ct, string toMuxer = null, IEnumerable<string> inputArgs = null)
         {
             BackupManager.TryDelete(temp);
             var covers = new List<Cover>();
             var done = false;
             try
             {
-                var left = LeftOut(before, FfmpegArgs.MuxerFor(path));
+                var left = LeftOut(before, toMuxer ?? FfmpegArgs.MuxerFor(path));
                 foreach (var pic in before.streams.Where(s => s.IsCover && left.Contains(s.index)))
                 {
                     var png = pic.codec_name == "png";
@@ -90,7 +95,7 @@ namespace Emby.MediaHealth.Core
                     }, t), timeout, ct).ConfigureAwait(false);
                     if (got == null || !got.Success || !File.Exists(cover.File)) return "its cover picture couldn't be kept: " + (got == null ? "ffmpeg took too long" : Cut(got.StdErr));
                 }
-                var args = Args(path, temp, before, own, covers, StartsFast(path));
+                var args = Args(path, temp, before, own, covers, StartsFast(path), toMuxer, inputArgs);
                 var cap = FfmpegArgs.ReadCap(new FileInfo(path).Length, before.Duration, capMBps);
                 var r = await Checker.WithTimeout(t => ffmpeg.RunFfmpeg(FfmpegArgs.WithReadCap(args, cap), t), timeout, ct).ConfigureAwait(false);
                 if (r != null && !r.Success && cap.Count > 0 && FfmpegArgs.ReadCapRefused(r.StdErr))

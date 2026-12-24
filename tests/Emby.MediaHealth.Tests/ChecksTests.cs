@@ -530,10 +530,21 @@ public class ChecksTests
         Assert.Equal(new[] { "-aspect:V:0", "16:9", "-bsf:V:0", "mpeg2_metadata=display_aspect_ratio=16/9" }, SarFixer.ShapeArgs("mpeg2video", 720, 480, new Ratio(16, 9)));
         Assert.Null(SarFixer.CannotSetShape(@"\\nas\a\b.mkv"));
         Assert.NotNull(SarFixer.CannotSetShape("/a/The Three Caballeros.avi"));
+        Assert.True(SarFixer.IsAvi("/a/The Three Caballeros.AVI"));
+        Assert.Equal("/a/The Three Caballeros.mkv", SarFixer.MkvFor("/a/The Three Caballeros.avi"));
+        Assert.Null(SarFixer.CannotMakeMkv("/a/x.avi", null, BackupMode.NextToOriginal, _ => false));
+        Assert.Contains("already a file", SarFixer.CannotMakeMkv("/a/x.avi", null, BackupMode.NextToOriginal, _ => true));
+        Assert.Contains("backups are off", SarFixer.CannotMakeMkv("/a/x.avi", null, BackupMode.None, _ => false));
+        Assert.Contains("mpeg4_unpack_bframes", SarFixer.MkvArgs("mpeg4", 352, 288, new Ratio(4, 3)));
+        Assert.DoesNotContain("mpeg4_unpack_bframes", SarFixer.MkvArgs("msmpeg4v3", 352, 288, new Ratio(4, 3)));
+        var avi = TrackCopy.Args("/a/x.avi", "/a/x.tmp", null, new string[0], null, false, "matroska", SarFixer.AviInputArgs);
+        Assert.True(avi.IndexOf("+genpts") < avi.IndexOf("-i"));
+        Assert.Equal("matroska", avi[avi.Count - 2]);
         Assert.Equal(new[] { "4:3" }, ShapePreview.Options(352).Select(o => o.Label));
         Assert.Equal(new[] { "4:3", "16:9" }, ShapePreview.Options(720).Select(o => o.Label));
-        Assert.Equal(new[] { 150.0, 300, 450, 600, 750 }, Enumerable.Range(1, 5).Select(i => Math.Round(ShapePreview.SecondsAt(i, 1000))));
-        Assert.Equal(750, Math.Round(ShapePreview.SecondsAt(9, 1000)));
+        Assert.Equal(new[] { 100.0, 200, 300, 400, 500, 600, 700, 800, 900, 1000 }, Enumerable.Range(1, 10).Select(i => Math.Round(ShapePreview.SecondsAt(i, 1100))));
+        Assert.Equal(1000, Math.Round(ShapePreview.SecondsAt(99, 1100)));
+        Assert.Equal(100, Math.Round(ShapePreview.SecondsAt(0, 1100)));
     }
 
     [Theory]

@@ -187,6 +187,13 @@ Two fixes that were refused by their own after-check (forum report):
 - **Pixel shape on MP4**: frame sizes like 1916x1036 came out a hair off square again (28801:28800, 32767:32766) and the fixed copy was thrown away. ffmpeg's `-aspect` option rounds the shape to numbers up to 255. The fix now leaves that option out when it can't carry the shape exactly, and tries the other way before giving up.
 - **Silent end trim**: "its picture ends at 0.0s" on a copy that was fine. When no picture was found in the copy's last half minute (another track keeps the file long, or cover art is listed as the first video), that was taken for no picture at all. The last picture is now looked for, and cover art is never taken for the film's video in any test.
 
+## 0.6.5
+
+- **Shape comparison: make it big.** Click a picture or "Make big" and the comparison fills the window, every shape side by side in one row at the same height, with the arrows and the "Set to" buttons. Esc, Close or a click beside the pictures goes back. The pictures are fetched larger (up to 1280 across) so they stay sharp.
+- **AVI files: "Make MKV at 4:3".** An AVI can't hold a picture shape, so until now it only got a preview. The button under the comparison now copies its video and sound into an MKV with the shape set. Nothing is re-encoded. The copy is checked against the AVI (tracks, length, where the picture ends, sound and picture in step) before the AVI is moved to the backup, and Restore puts the AVI back and removes the MKV. The MKV keeps the file's name, so subtitles, the .nfo and pictures named after it still fit. Emby sees it as a new file, so a library scan is asked for. It needs backups to be on, and it isn't offered for an AVI that holds H.264 or HEVC with B-frames, where a plain copy would get the picture timing wrong.
+- **Deletes have their own queue.** A delete no longer waits behind a fix or a re-check of another file: deletes are done one by one beside whatever else runs, and the page shows them on a "Delete" line of their own. With a backup folder they used to wait in the fix queue, because each copies its file to the folder first. A delete still waits when its own file is being fixed, checked or restored at that moment.
+- **Shape comparison: ten moments, fetched at once.** Ten moments of the film instead of five, all fetched when the comparison is opened (two at a time), so the arrows switch without a wait.
+
 ## 0.6.4
 
 - **TMDB key: the long "API Read Access Token" works too.** 0.6.3 only took the short 32-character "API Key". Either one can go in the Settings box now.

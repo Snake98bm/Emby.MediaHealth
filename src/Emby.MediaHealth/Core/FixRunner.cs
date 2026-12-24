@@ -158,6 +158,9 @@ namespace Emby.MediaHealth.Core
 
         private const string NothingToDo = "nothing to do";
 
+        /// <summary>Told when a fix gave the file another name (an AVI copied into an MKV): old path, new path.</summary>
+        public Action<string, string> Renamed { get; set; }
+
         private async Task<string> FixShape(string path, HealthState state, Func<HealthState, bool> save, BackupMode mode, string backupFolder,
             TimeSpan timeout, CancellationToken ct)
         {
@@ -194,10 +197,22 @@ namespace Emby.MediaHealth.Core
             var probe = await _checker.ProbeFile(path, timeout, ct).ConfigureAwait(false);
             var video = probe?.MainVideo;
             if (video == null || video.width <= 0 || video.height <= 0) return "ffprobe can't read the video";
-            var cannot = SarFixer.CannotSetShape(path);
-            if (cannot != null) return cannot;
             var sar = Ratio.Parse(video.sample_aspect_ratio) ?? new Ratio(1, 1);
             var now = video.width * sar.Value / video.height;
+            if (SarFixer.IsAvi(path))
+            {
+                // An AVI can't hold the shape: its tracks are copied into an MKV, and the AVI is kept as the backup.
+                var no = SarFixer.CannotMakeMkv(path, probe, mode);
+                if (no != null) return no;
+                var mkv = SarFixer.MkvFor(path);
+                _log.Info(string.Format(CultureInfo.InvariantCulture, "Copying {0} into an MKV shown at {1} (it was {2:0.000}, {3}x{4}); no re-encode", path, shape, now, video.width, video.height));
+                return await Replace(path, start, state, save, mode, backupFolder, ct,
+                    () => _fixer.MakeMkvCopy(path, probe, shape, TimeSpan.FromHours(3), ct),
+                    string.Format(CultureInfo.InvariantCulture, "Copied into {0} with the picture shape set to {1} (was {2:0.000}); no re-encode. Restore puts the AVI back and removes the MKV", Path.GetFileName(mkv), shape, now),
+                    new[] { Kinds.DarOdd, Kinds.SarMismatch, Kinds.SarOdd }, mkv).ConfigureAwait(false);
+            }
+            var cannot = SarFixer.CannotSetShape(path);
+            if (cannot != null) return cannot;
             if (Math.Abs(now / shape.Value - 1) < 0.01) return NothingToDo;
 
             _log.Info(string.Format(CultureInfo.InvariantCulture, "Setting the picture shape of {0} to {1} (it was {2:0.000}, {3}x{4} with pixel shape {5})", path, shape, now, video.width, video.height, sar));
@@ -240,7 +255,7 @@ namespace Emby.MediaHealth.Core
         /// <summary>Free-space check, the fixed copy, the backup and the swap: the same for every fix.</summary>
         /// <param name="start">The file's size and date before anything was read from it: another file in its place is never overwritten.</param>
         private async Task<string> Replace(string path, FileStamp start, HealthState state, Func<HealthState, bool> save, BackupMode mode, string backupFolder,
-            CancellationToken ct, Func<Task<(string Temp, string Problem)>> makeCopy, string note, string[] fixedKinds)
+            CancellationToken ct, Func<Task<(string Temp, string Problem)>> makeCopy, string note, string[] fixedKinds, string moveTo = null)
         {
             var size = new FileInfo(path).Length;
             var dir = Path.GetDirectoryName(path);
@@ -291,10 +306,34 @@ namespace Emby.MediaHealth.Core
                     }
                     var result = BackupManager.ReplaceVideo(path, temp, mode, backupFolder, kept?.BackupPath, prepared);
                     prepared = result.Success ? null : prepared;
-                    BackupLedger.Record(state, path, result, kept, replaced, result.Success ? FileStamp.Of(path) : null, new List<string> { note }, start);
+                    // A copy in another container (an AVI's MKV) gets its own name; the backup stays the original's.
+                    var at = path;
+                    if (result.Success && moveTo != null)
+                    {
+                        try
+                        {
+                            File.Move(path, moveTo);
+                            at = moveTo;
+                        }
+                        catch (Exception ex) { _log.Warn($"{path} now holds the new copy, but it couldn't be renamed to {moveTo}: {ex.Message}"); }
+                    }
+                    BackupLedger.Record(state, path, result, kept, replaced, result.Success ? FileStamp.Of(at) : null, new List<string> { note }, start);
                     if (!result.Success) return result.Message;
                     if (result.Message != null) _log.Warn($"{path}: {result.Message}");
-                    _log.Info($"Fixed {path}" + (result.BackupPath != null ? $"; backup {result.BackupPath}" : "; no backup kept"));
+                    _log.Info($"Fixed {path}" + (at != path ? $", now {at}" : "") + (result.BackupPath != null ? $"; backup {result.BackupPath}" : "; no backup kept"));
+                    if (at != path)
+                    {
+                        var entry = result.NewBackup ?? kept;
+                        if (entry != null)
+                        {
+                            entry.ConvertedTo = at;
+                            entry.Deleted = true;
+                        }
+                        // The new file is another item to Emby: it is checked under its own name once Emby has it.
+                        state.Results.Remove(path);
+                        Renamed?.Invoke(path, at);
+                        return null;
+                    }
 
                     if (state.Results.TryGetValue(path, out var r))
                     {
@@ -355,6 +394,18 @@ namespace Emby.MediaHealth.Core
                     BackupManager.Restore(entry, aside, prepared);
                     if (aside != null)
                         log.Warn($"The file at {entry.OriginalPath} wasn't the one MediaHealth wrote (a newer copy, or changed since): it was kept as {aside}. Delete that file when you don't need it.");
+                    if (entry.ConvertedTo != null)
+                    {
+                        // The MKV made from this AVI goes, unless it was changed or replaced since.
+                        var made = FileStamp.OrNull(entry.ConvertedTo);
+                        if (made != null && (entry.Result == null || made.Matches(entry.Result)))
+                        {
+                            BackupManager.TryDelete(entry.ConvertedTo);
+                            state.Results.Remove(entry.ConvertedTo);
+                        }
+                        else if (made != null)
+                            log.Warn($"{entry.ConvertedTo} was changed since MediaHealth made it, so it was left next to the restored {entry.OriginalPath}. Delete the one you don't need.");
+                    }
                     state.Backups.Remove(entry);
                     state.MarkRestored(entry.OriginalPath, FileStamp.OrNull(entry.OriginalPath));
                     state.Results.Remove(entry.OriginalPath);
