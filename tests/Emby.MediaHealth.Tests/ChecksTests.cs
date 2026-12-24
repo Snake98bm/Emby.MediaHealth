@@ -508,4 +508,29 @@ public class ChecksTests
             Assert.False(string.IsNullOrWhiteSpace(k.Fix));
         }
     }
+
+    [Theory]
+    [InlineData("audio_tail_sound", "the picture ends at 1:42:17, the sound runs on for 9 s after it, with sound in it (loudest -18 dB)", 6127.0)]
+    [InlineData("audio_tail_silent", "the picture ends at 0:25:40, the sound runs on for 25 min 40 s after it, all of it silent", 1530.0)]
+    [InlineData("deep_errors", "deep check (full decode): 3 errors, the first about 0:00:04 in", 0.0)]
+    [InlineData("picture_ends_early", "deep check (keyframes): the last picture is at 0:41:02, but the sound runs to 0:43:00", 2452.0)]
+    [InlineData("deep_errors", "deep check (full decode) stopped at its 30-minute limit, 0:20:00 into 1:40:00", null)]
+    [InlineData("year_mismatch", "folder says 1:42:17", null)]
+    [InlineData("audio_tail_sound", "no time in here", null)]
+    public void A_finding_that_names_a_moment_plays_from_ten_seconds_before_it(string kind, string detail, double? startAt) =>
+        Assert.Equal(startAt, PlaySpot.StartAt(kind, detail));
+
+    [Fact]
+    public void A_shape_picked_by_eye_goes_in_the_file_header_and_in_the_video_where_it_can()
+    {
+        Assert.Equal(new Ratio(10, 11), SarFixer.PixelShapeFor(352, 240, new Ratio(4, 3)));
+        Assert.Equal(new Ratio(64, 45), SarFixer.PixelShapeFor(720, 576, new Ratio(16, 9)));
+        Assert.Equal(new[] { "-aspect:V:0", "4:3" }, SarFixer.ShapeArgs("mpeg4", 352, 240, new Ratio(4, 3)));
+        Assert.Equal(new[] { "-aspect:V:0", "4:3", "-bsf:V:0", "h264_metadata=sample_aspect_ratio=10/11" }, SarFixer.ShapeArgs("h264", 352, 240, new Ratio(4, 3)));
+        Assert.Equal(new[] { "-aspect:V:0", "16:9", "-bsf:V:0", "mpeg2_metadata=display_aspect_ratio=16/9" }, SarFixer.ShapeArgs("mpeg2video", 720, 480, new Ratio(16, 9)));
+        Assert.Null(SarFixer.CannotSetShape(@"\\nas\a\b.mkv"));
+        Assert.NotNull(SarFixer.CannotSetShape("/a/The Three Caballeros.avi"));
+        Assert.Equal(new[] { "4:3" }, ShapePreview.Options(352).Select(o => o.Label));
+        Assert.Equal(new[] { "4:3", "16:9" }, ShapePreview.Options(720).Select(o => o.Label));
+    }
 }

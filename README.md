@@ -189,6 +189,10 @@ Two fixes that were refused by their own after-check (forum report):
 
 ## 0.6.3
 
+- **Unusual picture shape: compare side by side, then set it.** Each row has "Compare shapes side by side": one picture from the file, shown as it plays now and at 4:3 (and at 16:9 for a DVD-size picture). Under the one that looks right is a button that sets that shape in the file: a copy without re-encoding, checked, with the original kept as a backup. MKV, MP4 and MOV only; an AVI gets the preview alone. Never done by a scheduled run.
+- **"Check if playable" says what it is doing.** It is an automatic test, nothing opens or plays. The row now shows "Waiting to be checked again (2 ahead of it)", then "Being checked again now", then the result with its time, and the button greys out while it waits.
+- **A Play button on every row.** It plays the item in the browser. Findings that name a moment in the file (sound after the picture's end, deep check errors) start ten seconds before that moment and say so: "Play from 1:42:07".
+- **Episode number differs from Emby's: pick who is right.** After a look at the file, tick the rows and press "Emby is right: rename ticked files to Emby's number" (a whole season together, renaming back undoes it) or "File name is right: set Emby to the file's number" (Emby fetches that episode again; same season only, no file is renamed).
 - **Fixed: a bonus item listed as "The same episode twice".** An extra about an episode ("s06extra01 - ...", or a file in an Extras or Featurettes folder) that Emby numbered as that episode is no longer taken for a second copy of it. Pairs listed for it drop off at the next run.
 
 ## 0.6.2

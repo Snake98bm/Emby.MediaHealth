@@ -65,6 +65,47 @@ namespace Emby.MediaHealth.Core
             return null;
         }
 
+        /// <summary>Why this file's picture shape can't be set here, or null. Any video codec: the shape goes in the file's own header.</summary>
+        public static string CannotSetShape(string path)
+        {
+            var muxer = FfmpegArgs.MuxerFor(path);
+            return muxer != null && Muxers.Contains(muxer) ? null
+                : "only MKV, MP4 and MOV files can carry a picture shape reliably (an AVI can't): replace the file, or convert it to MKV first";
+        }
+
+        /// <summary>The pixel shape that shows a picture of this size at <paramref name="shape"/>.</summary>
+        public static Ratio PixelShapeFor(int width, int height, Ratio shape) => new Ratio(shape.Num * height, shape.Den * width);
+
+        /// <summary>
+        /// The shape in the file's header (-aspect), and in the video's own header where the codec has a place for it
+        /// that a stream copy can rewrite (H.264, HEVC, MPEG-2). MPEG-4 (DivX, Xvid) has none: the file's header alone.
+        /// </summary>
+        public static IList<string> ShapeArgs(string codec, int width, int height, Ratio shape)
+        {
+            var args = new List<string> { "-aspect:V:0", $"{shape.Num}:{shape.Den}" };
+            var pixel = PixelShapeFor(width, height, shape);
+            if (codec == "h264" || codec == "hevc") { args.Add("-bsf:V:0"); args.Add($"{codec}_metadata=sample_aspect_ratio={pixel.Num}/{pixel.Den}"); }
+            else if (codec == "mpeg2video") { args.Add("-bsf:V:0"); args.Add($"mpeg2_metadata=display_aspect_ratio={shape.Num}/{shape.Den}"); }
+            return args;
+        }
+
+        /// <summary>Writes a copy shown at <paramref name="shape"/> next to the original and checks it, like <see cref="MakeFixedCopy"/>.</summary>
+        public async Task<(string Temp, string Problem)> MakeShapedCopy(string path, Probe before, Ratio shape, TimeSpan timeout, CancellationToken ct)
+        {
+            var video = before.MainVideo;
+            var temp = path + Leftovers.TempSuffix;
+            var failed = await TrackCopy.Run(_ffmpeg, path, temp, before, ShapeArgs(video.codec_name, video.width, video.height, shape),
+                MaxReadMBps?.Invoke() ?? 0, timeout, ct).ConfigureAwait(false);
+            if (failed != null) return (null, failed);
+            var problem = await Verify(path, temp, before, PixelShapeFor(video.width, video.height, shape), timeout, ct, shape).ConfigureAwait(false);
+            if (problem != null)
+            {
+                BackupManager.TryDelete(temp);
+                return (null, "the fixed copy failed its check, the original was left alone: " + problem);
+            }
+            return (temp, null);
+        }
+
         /// <param name="withAspect">
         /// Also tell the muxer the picture's shape (-aspect). ffmpeg rounds that to numbers up to 255, so for a frame
         /// size like 1916x1036 an MP4 comes out a hair off square again (28801:28800); it is the second try, for an
@@ -124,7 +165,8 @@ namespace Emby.MediaHealth.Core
             return (temp, null, false);
         }
 
-        private async Task<string> Verify(string original, string temp, Probe before, Ratio target, TimeSpan timeout, CancellationToken ct)
+        /// <param name="shape">Set for a picture shape asked for by eye: the copy must show at it (within 1%), however its pixel shape is spelled.</param>
+        private async Task<string> Verify(string original, string temp, Probe before, Ratio target, TimeSpan timeout, CancellationToken ct, Ratio? shape = null)
         {
             var after = await _checker.ProbeFile(temp, timeout, ct).ConfigureAwait(false);
             if (after == null) return "ffprobe can't read the fixed copy";
@@ -146,6 +188,12 @@ namespace Emby.MediaHealth.Core
             if (b < a * 0.95) return $"the fixed copy is much smaller ({a} -> {b} bytes)";
             var v = after.MainVideo;
             var container = Ratio.Parse(v?.sample_aspect_ratio) ?? new Ratio(1, 1);
+            if (shape.HasValue)
+            {
+                var shown = v == null || v.height <= 0 ? 0 : v.width * container.Value / v.height;
+                return Math.Abs(shown / shape.Value.Value - 1) < 0.01 ? null
+                    : string.Format(CultureInfo.InvariantCulture, "its picture shape is {0:0.000}, not {1}", shown, shape.Value);
+            }
             if (!container.Equals(target)) return $"the file's pixel shape is {container}, not {target}";
             var inside = await _checker.BitstreamSar(temp, v.codec_name, timeout, ct).ConfigureAwait(false);
             if (inside.HasValue && !inside.Value.Equals(target)) return $"the video's pixel shape is {inside.Value}, not {target}";

@@ -42,6 +42,39 @@ namespace Emby.MediaHealth
         public string Action { get; set; }
     }
 
+    [Route("/MediaHealth/ShapePreview", "GET", Summary = "One picture of a file with an unusual picture shape, to compare shapes", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class GetShapePreview : IReturn<ShapePreviewDto>
+    {
+        public string Path { get; set; }
+    }
+
+    public class ShapePreviewDto
+    {
+        /// <summary>One picture from a third of the way in, as stored (square pixels), JPEG in base64; null when it couldn't be read.</summary>
+        public string Jpeg { get; set; }
+        public int Width { get; set; }
+        public int Height { get; set; }
+
+        /// <summary>Width over height as the file plays now.</summary>
+        public double Now { get; set; }
+
+        /// <summary>The shapes to compare with: "4:3", and "16:9" for a DVD-size picture.</summary>
+        public List<ShapeOptionDto> Options { get; set; }
+
+        /// <summary>Why the shape can't be set in this file (preview only), or why there is no picture; else null.</summary>
+        public string Note { get; set; }
+    }
+
+    public class ShapeOptionDto
+    {
+        public string Label { get; set; }
+        public double Shape { get; set; }
+
+        /// <summary>The Action to send to /MediaHealth/Fix; null when this file can't be fixed here.</summary>
+        public string Action { get; set; }
+    }
+
     [Route("/MediaHealth/Nfo", "GET", Summary = "The text of the .nfo a finding is about", IsHidden = true)]
     [Authenticated(Roles = "Admin")]
     public class GetNfo : IReturn<NfoDto>
@@ -254,6 +287,18 @@ namespace Emby.MediaHealth
         /// <summary>A page to look the suggestion up on.</summary>
         public string SuggestUrl { get; set; }
 
+        /// <summary>What a click on this row is doing right now ("Waiting to be checked again (2 ahead of it)"); null when nothing.</summary>
+        public string Job { get; set; }
+
+        /// <summary>Findings that name a moment in the file: where to start playing to see it, ten seconds before, in seconds.</summary>
+        public double? PlayAt { get; set; }
+
+        /// <summary>"1:42:07", for the button.</summary>
+        public string PlayAtText { get; set; }
+
+        /// <summary>Unusual picture shape: the row has a side-by-side preview.</summary>
+        public bool ShapePreview { get; set; }
+
         /// <summary>.nfo findings: the full path of the file the finding is about.</summary>
         public string NfoPath { get; set; }
 
@@ -279,6 +324,11 @@ namespace Emby.MediaHealth
 
         /// <summary>What the Re-match button does; null when no file in the group has a suggested match.</summary>
         public string MatchNote { get; set; }
+
+        /// <summary>A second button for the ticked files (episode rows: "the file name is right"); null for none.</summary>
+        public string AltLabel { get; set; }
+        public string AltAction { get; set; }
+        public string AltNote { get; set; }
 
         /// <summary>The words on the group's fix button.</summary>
         public string FixLabel { get; set; }
@@ -534,6 +584,31 @@ namespace Emby.MediaHealth
                 _tasks.QueueScheduledTask<FixMediaTask>();
                 return Build(false, $"Checking {again.Count} file{(again.Count == 1 ? "" : "s")} again, started at {DateTime.Now:HH:mm}. A big file takes as long as it takes to read.");
             }
+            var shape = string.Equals(request.Action, "shape43", StringComparison.OrdinalIgnoreCase) ? FixWhat.Shape43
+                : string.Equals(request.Action, "shape169", StringComparison.OrdinalIgnoreCase) ? FixWhat.Shape169 : FixWhat.None;
+            if (shape != FixWhat.None)
+            {
+                // One file, from the button under its preview, and only a file listed with an unusual picture shape.
+                var one = paths.Where(p => state.Results.TryGetValue(p, out var r) && r.Issues.Any(i => i.Kind == Kinds.DarOdd)).Take(1).ToList();
+                if (one.Count == 0) return Build(false, "Nothing to fix: that file isn't listed with an unusual picture shape. Click Refresh.");
+                var cannot = SarFixer.CannotSetShape(one[0]);
+                if (cannot != null) return Build(false, "Not changed: " + cannot + ".");
+                Plugin.QueueFixes(one.Select(p => new KeyValuePair<string, FixWhat>(p, shape)));
+                _tasks.QueueScheduledTask<FixMediaTask>();
+                return Build(false, $"Setting the picture shape to {(shape == FixWhat.Shape169 ? "16:9" : "4:3")}, started at {DateTime.Now:HH:mm}. The file is copied with a backup, not re-encoded.");
+            }
+            if (request.Kind == Kinds.EpisodeMismatch)
+            {
+                // Which side is right is the person's call, after a look: rename the file, or set Emby's number.
+                var toFile = string.Equals(request.Action, "tofile", StringComparison.OrdinalIgnoreCase);
+                var how = toFile ? FixWhat.EpisodeToFile : FixWhat.Episode | FixWhat.EpisodeAnyTitle;
+                var listed = paths.Where(p => state.Results.TryGetValue(p, out var r) && r.Issues.Any(i => i.Kind == Kinds.EpisodeMismatch) && Episodes.FromFileName(p).HasValue).ToList();
+                if (listed.Count == 0) return Build(false, "Nothing to fix: none of those files are on the list. Click Refresh.");
+                Plugin.QueueFixes(listed.Select(p => new KeyValuePair<string, FixWhat>(p, how)));
+                _tasks.QueueScheduledTask<FixMediaTask>();
+                return Build(false, (toFile ? $"Setting Emby's episode number to the file's for {listed.Count} file{(listed.Count == 1 ? "" : "s")}" : $"Renaming {listed.Count} file{(listed.Count == 1 ? "" : "s")} to Emby's number")
+                    + $", started at {DateTime.Now:HH:mm}.");
+            }
             var what = FixRunner.For(request.Kind ?? "");
             if (what == FixWhat.None) return Build(false, "Nothing to fix: that kind of finding has no fix here.");
             var match = string.Equals(request.Action, "match", StringComparison.OrdinalIgnoreCase);
@@ -546,6 +621,52 @@ namespace Emby.MediaHealth
             Plugin.QueueFixes(known.Select(p => new KeyValuePair<string, FixWhat>(p, what)));
             _tasks.QueueScheduledTask<FixMediaTask>();
             return Build(false, $"Fixing {known.Count} file{(known.Count == 1 ? "" : "s")}, started at {DateTime.Now:HH:mm}.");
+        }
+
+        /// <summary>
+        /// One picture of a file listed with an unusual picture shape, with the shapes it can be compared at. The page
+        /// stretches the one picture to each shape, so what is shown is what the fix would give.
+        /// </summary>
+        public async System.Threading.Tasks.Task<object> Get(GetShapePreview request)
+        {
+            var state = Plugin.State.Load();
+            var path = request.Path ?? "";
+            // Only for a file that has such a finding: the path comes from the browser.
+            if (!state.Results.TryGetValue(path, out var r) || !r.Issues.Any(i => i.Kind == Kinds.DarOdd))
+                return new ShapePreviewDto { Note = "That finding is no longer on the list. Click Refresh." };
+            try
+            {
+                var runner = FfmpegRunner.FromEmby(_ffmpeg);
+                using (var limit = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(60)))
+                {
+                    var probe = await new Checker(runner, _host.Resolve<MediaBrowser.Model.Serialization.IJsonSerializer>()).ProbeFile(path, TimeSpan.FromSeconds(45), limit.Token).ConfigureAwait(false);
+                    var video = probe?.MainVideo;
+                    if (video == null || video.width <= 0 || video.height <= 0) return new ShapePreviewDto { Note = "The file's picture couldn't be read." };
+                    var sar = Ratio.Parse(video.sample_aspect_ratio) ?? new Ratio(1, 1);
+                    var cannot = SarFixer.CannotSetShape(path);
+                    var dto = new ShapePreviewDto
+                    {
+                        Width = video.width,
+                        Height = video.height,
+                        Now = Math.Round(video.width * sar.Value / video.height, 3),
+                        Note = cannot != null ? "Preview only: " + cannot + "." : null,
+                        Options = ShapePreview.Options(video.width).Select(o => new ShapeOptionDto { Label = o.Label, Shape = Math.Round(o.Shape.Value, 3), Action = cannot == null ? o.Action : null }).ToList()
+                    };
+                    var (result, bytes) = await runner.RunFfmpegBinary<byte[]>(ShapePreview.FrameArgs(path, probe.Start + probe.Duration / 3), stream =>
+                    {
+                        using (var memory = new System.IO.MemoryStream())
+                        {
+                            stream.CopyTo(memory);
+                            return memory.ToArray();
+                        }
+                    }, limit.Token).ConfigureAwait(false);
+                    if (bytes == null || bytes.Length < 100) return new ShapePreviewDto { Note = "No picture could be read from the file" + (result.Success ? "." : ": " + result.StdErr.Trim().Split('\n').LastOrDefault()) };
+                    dto.Jpeg = Convert.ToBase64String(bytes);
+                    return dto;
+                }
+            }
+            catch (OperationCanceledException) { return new ShapePreviewDto { Note = "Reading a picture from the file took more than a minute. Try again when the server is less busy." }; }
+            catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException) { return new ShapePreviewDto { Note = "The file couldn't be read: " + ex.Message }; }
         }
 
         /// <summary>A run log for the Logs tab. Only names that are run logs in MediaHealth's log folder are read, because the name comes from the browser.</summary>
@@ -744,11 +865,15 @@ namespace Emby.MediaHealth
                     CategoryTitle = Kinds.CategoryTitle(Kinds.Category(g.Key)),
                     Title = Kinds.Title(g.Key),
                     Fix = Kinds.Fix(g.Key),
-                    FixNote = Kinds.FixNote(g.Key),
+                    FixNote = g.Key == Kinds.EpisodeMismatch ? Kinds.EpisodeRenameNote : Kinds.FixNote(g.Key),
+                    AltLabel = g.Key == Kinds.EpisodeMismatch ? "File name is right: set Emby to the file's number" : null,
+                    AltAction = g.Key == Kinds.EpisodeMismatch ? "tofile" : null,
+                    AltNote = g.Key == Kinds.EpisodeMismatch ? Kinds.EpisodeToFileNote : null,
                     MatchNote = g.Any(x => x.Issue.SuggestIds != null && x.Issue.SuggestIds.Count > 0) ? Kinds.MatchNote : null,
                     FixLabel = g.Key == Kinds.YearMismatch ? "Rename ticked folders to Emby's year"
                         : g.Key == Kinds.TitleMismatch ? "Rename ticked folders to Emby's title"
                         : g.Key == Kinds.EpisodeRenumbered ? "Rename ticked files to Emby's episode number"
+                        : g.Key == Kinds.EpisodeMismatch ? "Emby is right: rename ticked files to Emby's number"
                         : g.Key == Kinds.DuplicateEpisode ? "Delete ticked files (the other copy stays)"
                         : Kinds.IsNfoFile(g.Key) || g.Key == Kinds.ShowNfoBroken ? "Replace the ticked .nfo files (videos are not touched)"
                         : MediaRemover.CanDelete(g.Key) ? "Delete ticked files" : "Fix ticked files",
@@ -762,9 +887,15 @@ namespace Emby.MediaHealth
                             + (OtherIsDamaged(state, x.Issue) ? " The other copy is on the damaged list, so this one can't be deleted here." : ""),
                         SizeGiB = Math.Round((x.Result.Stamp?.Size ?? x.Result.SizeHint) / 1073741824.0, 1),
                         Ignored = x.Ignored,
-                        CanFix = Kinds.CanFix(g.Key) && !OtherIsDamaged(state, x.Issue) && Fixable(g.Key, x.Path, x.Result.Video),
+                        CanFix = g.Key == Kinds.EpisodeMismatch ? Episodes.FromFileName(x.Path).HasValue
+                            : Kinds.CanFix(g.Key) && !OtherIsDamaged(state, x.Issue) && Fixable(g.Key, x.Path, x.Result.Video),
                         Suggest = x.Issue.SuggestIds != null && x.Issue.SuggestIds.Count > 0 ? MatchSuggestion.Describe(x.Issue.SuggestName, x.Issue.SuggestYear, x.Issue.SuggestIds) : null,
                         SuggestUrl = x.Issue.SuggestIds != null ? MatchSuggestion.Url(x.Issue.SuggestIds, x.Path != null && x.Result.Name != null && x.Result.ItemId != null && IsEpisodeName(x.Result.Name)) : null,
+                        Job = Plugin.Instance?.JobOf(x.Path),
+                        // Every row can be played; where the finding names a moment, from ten seconds before it.
+                        PlayAt = x.Result.ItemId != null ? PlaySpot.StartAt(g.Key, x.Issue.Detail) ?? 0 : (double?)null,
+                        PlayAtText = PlaySpot.StartAt(g.Key, x.Issue.Detail) is double at ? AudioTail.Clock(at) : null,
+                        ShapePreview = g.Key == Kinds.DarOdd,
                         // No look at the share here (the page asks every 10 seconds): the name is in the finding.
                         NfoPath = Kinds.IsNfoFile(g.Key) ? NfoPath(x.Path, x.Issue) : null,
                         Others = x.Result.Issues.Where(i => i.Kind != g.Key && !state.IsIgnored(x.Path, i.Kind)).Select(i => i.Kind).Distinct()

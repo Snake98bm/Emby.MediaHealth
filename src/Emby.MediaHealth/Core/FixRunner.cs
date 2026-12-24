@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -29,6 +30,15 @@ namespace Emby.MediaHealth.Core
         Delete = 128,
         /// <summary>Not a fix: the file is checked again now, from the button.</summary>
         Recheck = 256,
+        /// <summary>The picture's shape set to 4:3 in the file, after a look at the preview: from its button only.</summary>
+        Shape43 = 512,
+        /// <summary>The same, to 16:9.</summary>
+        Shape169 = 1024,
+        Shapes = Shape43 | Shape169,
+        /// <summary>With <see cref="Episode"/>: rename to Emby's number although the titles differ, because the person looked and Emby is right.</summary>
+        EpisodeAnyTitle = 2048,
+        /// <summary>The file name is right: Emby's episode number is set to the file's, and the episode fetched again.</summary>
+        EpisodeToFile = 4096,
         All = PixelShape | SilentTail
     }
 
@@ -84,7 +94,7 @@ namespace Emby.MediaHealth.Core
 
         /// <summary>Done in a moment (delete, rename, re-match, .nfo), with no copy or full read of the video.</summary>
         public static bool IsQuick(FixWhat what) =>
-            what != FixWhat.None && (what & ~(FixWhat.Nfo | FixWhat.Year | FixWhat.Title | FixWhat.Match | FixWhat.Episode | FixWhat.Delete)) == FixWhat.None;
+            what != FixWhat.None && (what & ~(FixWhat.Nfo | FixWhat.Year | FixWhat.Title | FixWhat.Match | FixWhat.Episode | FixWhat.EpisodeAnyTitle | FixWhat.EpisodeToFile | FixWhat.Delete)) == FixWhat.None;
 
         /// <summary>
         /// Whether the file is no longer the copy the finding was made on: its size or date differ from what the
@@ -136,6 +146,12 @@ namespace Emby.MediaHealth.Core
                 if (problem == null) done = true;
                 else if (problem != NothingToDo) why = problem;
             }
+            if ((what & FixWhat.Shapes) != FixWhat.None)
+            {
+                var problem = await SetShape(path, what.HasFlag(FixWhat.Shape169) ? new Ratio(16, 9) : new Ratio(4, 3), state, save, mode, backupFolder, timeout, ct).ConfigureAwait(false);
+                if (problem == null) done = true;
+                else if (problem != NothingToDo) why = problem;
+            }
             if (done) lock (Gate) state.ForgetRestored(path);
             return done ? null : why ?? "there is nothing left to fix: the file is already right";
         }
@@ -164,6 +180,31 @@ namespace Emby.MediaHealth.Core
                 () => _fixer.MakeFixedCopy(path, probe, target.Value, TimeSpan.FromHours(3), ct),
                 $"Pixel shape set to {target} (was: {was}); no re-encode",
                 new[] { Kinds.SarMismatch, Kinds.SarOdd }).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Sets the shape the picture is shown at (4:3 or 16:9), for a copy of an old video-CD or DVD that lost its
+        /// pixel shape. Only ever from the button under the preview: which shape is right can only be seen.
+        /// </summary>
+        private async Task<string> SetShape(string path, Ratio shape, HealthState state, Func<HealthState, bool> save, BackupMode mode, string backupFolder,
+            TimeSpan timeout, CancellationToken ct)
+        {
+            if (Unattended) return "a picture shape is only set from its button";
+            var start = FileStamp.OrNull(path);
+            var probe = await _checker.ProbeFile(path, timeout, ct).ConfigureAwait(false);
+            var video = probe?.MainVideo;
+            if (video == null || video.width <= 0 || video.height <= 0) return "ffprobe can't read the video";
+            var cannot = SarFixer.CannotSetShape(path);
+            if (cannot != null) return cannot;
+            var sar = Ratio.Parse(video.sample_aspect_ratio) ?? new Ratio(1, 1);
+            var now = video.width * sar.Value / video.height;
+            if (Math.Abs(now / shape.Value - 1) < 0.01) return NothingToDo;
+
+            _log.Info(string.Format(CultureInfo.InvariantCulture, "Setting the picture shape of {0} to {1} (it was {2:0.000}, {3}x{4} with pixel shape {5})", path, shape, now, video.width, video.height, sar));
+            return await Replace(path, start, state, save, mode, backupFolder, ct,
+                () => _fixer.MakeShapedCopy(path, probe, shape, TimeSpan.FromHours(3), ct),
+                string.Format(CultureInfo.InvariantCulture, "Picture shape set to {0} (was {1:0.000}); no re-encode", shape, now),
+                new[] { Kinds.DarOdd, Kinds.SarMismatch, Kinds.SarOdd }).ConfigureAwait(false);
         }
 
         private async Task<string> TrimTail(string path, HealthState state, Func<HealthState, bool> save, BackupMode mode, string backupFolder,

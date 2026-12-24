@@ -112,6 +112,76 @@ public sealed class FfmpegTests : IDisposable
             await _checker.BitstreamSar(path, "h264", TimeSpan.FromMinutes(1), CancellationToken.None)));
     }
 
+    /// <summary>An old video-CD or DVD size with square pixels, as a careless copy leaves it.</summary>
+    private async Task<string> MakeOld(string name, string size, string codec, string ext = ".mkv")
+    {
+        var path = Path.Combine(_dir, name + ext);
+        var args = new List<string> { "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", $"testsrc2=size={size}:rate=24:duration=70",
+            "-f", "lavfi", "-i", "sine=duration=70", "-c:v", codec };
+        if (codec == "libx264") args.AddRange(new[] { "-preset", "ultrafast" });
+        args.AddRange(new[] { "-c:a", codec == "libx264" ? "aac" : "mp2", path });
+        var r = await _runner.RunFfmpeg(args, CancellationToken.None);
+        Assert.True(r.Success, r.StdErr);
+        return path;
+    }
+
+    private async Task<double> ShownShape(string path)
+    {
+        var v = (await _checker.ProbeFile(path, TimeSpan.FromMinutes(1), CancellationToken.None))!.MainVideo;
+        return v.width * (Ratio.Parse(v.sample_aspect_ratio) ?? new Ratio(1, 1)).Value / v.height;
+    }
+
+    [Theory]
+    [InlineData("352x240", "mpeg4", FixWhat.Shape43, 4.0 / 3)]
+    [InlineData("352x288", "mpeg2video", FixWhat.Shape43, 4.0 / 3)]
+    [InlineData("720x576", "libx264", FixWhat.Shape43, 4.0 / 3)]
+    [InlineData("720x480", "libx264", FixWhat.Shape169, 16.0 / 9)]
+    [InlineData("720x480", "mpeg2video", FixWhat.Shape169, 16.0 / 9)]
+    public async Task A_picture_shape_picked_by_eye_is_set_with_a_backup_and_no_reencode(string size, string codec, FixWhat what, double shape)
+    {
+        NeedFfmpeg();
+        var path = await MakeOld("old-" + size + codec + what, size, codec);
+        var r = await _checker.Check(path, new CheckOptions(), null, CancellationToken.None);
+        Assert.Contains(r.Issues, i => i.Kind == Kinds.DarOdd);
+        var before = File.ReadAllBytes(path);
+        var state = new HealthState();
+        state.Results[path] = r;
+        var fixer = Fixer();
+
+        // Never by itself: which shape is right can only be seen.
+        fixer.Unattended = true;
+        Assert.Contains("only set from its button", await fixer.Fix(path, state, _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None, what));
+        Assert.Equal(before, File.ReadAllBytes(path));
+        fixer.Unattended = false;
+
+        Assert.Null(await fixer.Fix(path, state, _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None, what));
+        Assert.InRange(await ShownShape(path) / shape, 0.99, 1.01);
+        Assert.Equal(before, File.ReadAllBytes(Assert.Single(state.Backups).BackupPath));
+        var after = await _checker.Check(path, new CheckOptions(), null, CancellationToken.None);
+        Assert.DoesNotContain(after.Issues, i => i.Kind == Kinds.DarOdd || i.Kind == Kinds.SarMismatch || i.Kind == Kinds.SarOdd);
+        // The same picture data: the video packets are copied, not encoded again.
+        var probe = await _checker.ProbeFile(path, TimeSpan.FromMinutes(1), CancellationToken.None);
+        Assert.Equal(size, $"{probe!.MainVideo.width}x{probe.MainVideo.height}");
+        // A second click has nothing left to do.
+        Assert.Contains("already right", await fixer.Fix(path, state, _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None, what));
+    }
+
+    [Fact]
+    public async Task An_avi_gets_a_preview_but_no_shape_fix()
+    {
+        NeedFfmpeg();
+        var path = await MakeOld("caballeros", "352x288", "mpeg4", ".avi");
+        var before = File.ReadAllBytes(path);
+        var why = await Fixer().Fix(path, new HealthState(), _ => true, BackupMode.NextToOriginal, null, TimeSpan.FromMinutes(2), CancellationToken.None, FixWhat.Shape43);
+        Assert.Contains("only MKV, MP4 and MOV", why);
+        Assert.Equal(before, File.ReadAllBytes(path));
+
+        var (result, jpeg) = await _runner.RunFfmpegBinary<byte[]>(ShapePreview.FrameArgs(path, 20), s => { using var m = new MemoryStream(); s.CopyTo(m); return m.ToArray(); }, CancellationToken.None);
+        Assert.True(result.Success, result.StdErr);
+        Assert.True(jpeg.Length > 1000);
+        Assert.Equal(new byte[] { 0xFF, 0xD8 }, jpeg.Take(2).ToArray());
+    }
+
     /// <summary>A file whose sound runs on after its picture: silent (padding) or a tone.</summary>
     private async Task<string> MakeWithTail(string name, int pictureSeconds, int tailSeconds, bool silent, string ext = ".mkv", bool secondTrackWithSound = false)
     {
