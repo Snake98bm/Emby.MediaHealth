@@ -508,4 +508,74 @@ public class ChecksTests
             Assert.False(string.IsNullOrWhiteSpace(k.Fix));
         }
     }
+
+    [Theory]
+    [InlineData("audio_tail_sound", "the picture ends at 1:42:17, the sound runs on for 9 s after it, with sound in it (loudest -18 dB)", 6127.0)]
+    [InlineData("audio_tail_silent", "the picture ends at 0:25:40, the sound runs on for 25 min 40 s after it, all of it silent", 1530.0)]
+    [InlineData("deep_errors", "deep check (full decode): 3 errors, the first about 0:00:04 in", 0.0)]
+    [InlineData("picture_ends_early", "deep check (keyframes): the last picture is at 0:41:02, but the sound runs to 0:43:00", 2452.0)]
+    [InlineData("deep_errors", "deep check (full decode) stopped at its 30-minute limit, 0:20:00 into 1:40:00", null)]
+    [InlineData("year_mismatch", "folder says 1:42:17", null)]
+    [InlineData("audio_tail_sound", "no time in here", null)]
+    public void A_finding_that_names_a_moment_plays_from_ten_seconds_before_it(string kind, string detail, double? startAt) =>
+        Assert.Equal(startAt, PlaySpot.StartAt(kind, detail));
+
+    [Fact]
+    public void A_shape_picked_by_eye_goes_in_the_file_header_and_in_the_video_where_it_can()
+    {
+        Assert.Equal(new Ratio(10, 11), SarFixer.PixelShapeFor(352, 240, new Ratio(4, 3)));
+        Assert.Equal(new Ratio(64, 45), SarFixer.PixelShapeFor(720, 576, new Ratio(16, 9)));
+        Assert.Equal(new[] { "-aspect:V:0", "4:3" }, SarFixer.ShapeArgs("mpeg4", 352, 240, new Ratio(4, 3)));
+        Assert.Equal(new[] { "-aspect:V:0", "4:3", "-bsf:V:0", "h264_metadata=sample_aspect_ratio=10/11" }, SarFixer.ShapeArgs("h264", 352, 240, new Ratio(4, 3)));
+        Assert.Equal(new[] { "-aspect:V:0", "16:9", "-bsf:V:0", "mpeg2_metadata=display_aspect_ratio=16/9" }, SarFixer.ShapeArgs("mpeg2video", 720, 480, new Ratio(16, 9)));
+        Assert.Null(SarFixer.CannotSetShape(@"\\nas\a\b.mkv"));
+        Assert.NotNull(SarFixer.CannotSetShape("/a/The Three Caballeros.avi"));
+        Assert.Equal(new[] { "4:3" }, ShapePreview.Options(352).Select(o => o.Label));
+        Assert.Equal(new[] { "4:3", "16:9" }, ShapePreview.Options(720).Select(o => o.Label));
+        Assert.Equal(new[] { 150.0, 300, 450, 600, 750 }, Enumerable.Range(1, 5).Select(i => Math.Round(ShapePreview.SecondsAt(i, 1000))));
+        Assert.Equal(750, Math.Round(ShapePreview.SecondsAt(9, 1000)));
+    }
+
+    [Theory]
+    [InlineData("[in#0/mov,mp4 @ 0x55] Packet corrupt (stream = 0, dts = 4156), partial file at byte 737048269", true)]
+    [InlineData("[in#0] Error during demuxing: Input/output error", true)]
+    [InlineData("[h264 @ 0x55] error while decoding MB 12 4, bytestream -5", false)]
+    [InlineData("", false)]
+    public void A_read_that_broke_off_is_told_from_a_damaged_picture(string line, bool broke) =>
+        Assert.Equal(broke, DeepCheck.ReadBrokeOff(line));
+
+    [Fact]
+    public void A_listed_runtime_settles_what_25_pictures_a_second_means()
+    {
+        var us = new[] { "United States of America" };
+        // Finding Nemo: listed 100 min, the 25 copy runs 1:36:16. Sped up, whatever the country.
+        Assert.Contains("very likely plays 4% fast", SpeedUp.Judge(25, us, 5776, 100)!.Detail);
+        Assert.Contains("listed at 100 min", SpeedUp.Judge(25, null, 5776, 100)!.Detail);
+        // Godzilla x Kong: listed 115 min, runs 1:54:38. As long as listed: not sped up, although it is a US film.
+        Assert.Null(SpeedUp.Judge(25, us, 6878, 115));
+        // Another cut: the length settles nothing, the country still speaks.
+        Assert.Contains("doesn't settle it", SpeedUp.Judge(25, us, 6624, 119)!.Detail);
+        Assert.Null(SpeedUp.Judge(25, new[] { "United Kingdom" }, 6624, 119));
+        // No listed runtime, or a short film whose whole minutes are too coarse: as before.
+        Assert.NotNull(SpeedUp.Judge(25, us, 5776));
+        Assert.DoesNotContain("listed", SpeedUp.Judge(25, us, 1402, 24)!.Detail);
+        Assert.Null(SpeedUp.Judge(23.976, us, 5776, 100));
+    }
+
+    [Fact]
+    public void Tmdb_answers_are_read_for_the_runtime_alone()
+    {
+        Assert.Equal(100, ListedRuntime.ParseMinutes("{\"id\":12,\"runtime\":100,\"title\":\"Finding Nemo\"}"));
+        Assert.Equal(0, ListedRuntime.ParseMinutes("{\"id\":12,\"runtime\":null}"));
+        Assert.Equal(0, ListedRuntime.ParseMinutes(""));
+        Assert.Equal("12", ListedRuntime.ParseFound("{\"movie_results\":[{\"adult\":false,\"id\":12,\"title\":\"x\"}],\"tv_results\":[]}"));
+        Assert.Equal("US", ListedRuntime.ParseCountries("{\"id\":5,\"origin_country\":[\"US\"],\"name\":\"MythBusters\"}"));
+        Assert.Equal("GB,US", ListedRuntime.ParseCountries("{\"origin_country\": [\"gb\", \"US\"]}"));
+        Assert.Equal("", ListedRuntime.ParseCountries("{\"origin_country\":[]}"));
+        Assert.Equal("5", ListedRuntime.ParseFoundShow("{\"movie_results\":[],\"tv_results\":[{\"id\":5,\"origin_country\":[\"US\"]}]}"));
+        Assert.Null(ListedRuntime.ParseFoundShow("{\"movie_results\":[{\"id\":12}],\"tv_results\":[]}"));
+        Assert.NotNull(SpeedUp.Judge(25, "US".Split(','), 1300));
+        Assert.Null(SpeedUp.Judge(25, "GB,US".Split(','), 1300));
+        Assert.Null(ListedRuntime.ParseFound("{\"movie_results\":[],\"tv_results\":[{\"id\":5}]}"));
+    }
 }

@@ -207,8 +207,10 @@ namespace Emby.MediaHealth.ScheduledTasks
             : what.HasFlag(FixWhat.Match) ? "matching it again in Emby"
             : what.HasFlag(FixWhat.Year) || what.HasFlag(FixWhat.Title) ? "renaming its folder"
             : what.HasFlag(FixWhat.Delete) ? "deleting it"
+            : what.HasFlag(FixWhat.EpisodeToFile) ? "setting Emby's episode number to the file's"
             : what.HasFlag(FixWhat.Episode) ? "renaming it to Emby's episode number"
             : what.HasFlag(FixWhat.Nfo) ? "replacing its .nfo"
+            : (what & FixWhat.Shapes) != FixWhat.None ? "setting its picture shape"
             : what.HasFlag(FixWhat.SilentTail) ? "trimming its silent end"
             : "setting its pixel shape";
 
@@ -260,6 +262,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             var n = 0;
             // Episode renames first, all together: a season's numbers shift along, so they are one piece of work.
             var episodes = fixes.Where(f => f.Value.HasFlag(FixWhat.Episode)).Select(f => f.Key).ToList();
+            var anyTitle = new HashSet<string>(fixes.Where(f => f.Value.HasFlag(FixWhat.EpisodeAnyTitle)).Select(f => f.Key), StringComparer.OrdinalIgnoreCase);
             if (episodes.Count > 0 && !cancellationToken.IsCancellationRequested)
             {
                 SetNow($"Renaming {episodes.Count} episode file{(episodes.Count == 1 ? "" : "s")} to Emby's numbers");
@@ -267,7 +270,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                     await plugin.Claims.GiveUpUnder(folder, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
                 lock (plugin.StateGate)
                 {
-                    foreach (var result in FixEpisodes(plugin, episodes, state, log))
+                    foreach (var result in FixEpisodes(plugin, episodes, state, log, anyTitle))
                     {
                         if (result.Value == null) ok++;
                         else { failed++; log.Warn($"Not renamed {result.Key}: {result.Value}"); }
@@ -309,17 +312,17 @@ namespace Emby.MediaHealth.ScheduledTasks
             {
                 var path = fix.Key;
                 if (cancellationToken.IsCancellationRequested) break;
-                if ((fix.Value & ~(FixWhat.Episode | FixWhat.Delete)) == FixWhat.None)
+                if ((fix.Value & ~(FixWhat.Episode | FixWhat.EpisodeAnyTitle | FixWhat.Delete)) == FixWhat.None)
                 {
                     plugin.FixDone(path);
                     progress?.Report(100.0 * ++n / fixes.Count);
                     continue;
                 }
                 var recheck = fix.Value == FixWhat.Recheck;
-                var rewrite = recheck ? FixWhat.None : fix.Value & FixWhat.All;
+                var rewrite = recheck ? FixWhat.None : fix.Value & (FixWhat.All | FixWhat.Shapes);
                 // What comes after it in this batch, for the "Next" list on the page.
                 SetNext(fixes.SkipWhile(f => !string.Equals(f.Key, path, StringComparison.OrdinalIgnoreCase)).Skip(1)
-                    .Where(f => (f.Value & ~(FixWhat.Episode | FixWhat.Delete)) != FixWhat.None).Select(f => FixMediaTask.QueueLine(f.Key, f.Value)).ToList());
+                    .Where(f => (f.Value & ~(FixWhat.Episode | FixWhat.EpisodeAnyTitle | FixWhat.Delete)) != FixWhat.None).Select(f => FixMediaTask.QueueLine(f.Key, f.Value)).ToList());
                 string why = null;
                 IDisposable slot = null;
                 var claimed = false;
@@ -428,7 +431,8 @@ namespace Emby.MediaHealth.ScheduledTasks
         private string MatchOrName(Plugin plugin, HealthState state, string path, FixWhat what, ILogger log)
         {
             string why = null;
-            if (what.HasFlag(FixWhat.Match)) why = Rematch(path, state, log);
+            if (what.HasFlag(FixWhat.EpisodeToFile)) why = EpisodeToFile(path, state, log);
+            else if (what.HasFlag(FixWhat.Match)) why = Rematch(path, state, log);
             else if (what.HasFlag(FixWhat.Year) || what.HasFlag(FixWhat.Title)) why = FixName(path, state, log, what.HasFlag(FixWhat.Title));
             else return null;
             plugin.SaveState(state);
@@ -562,9 +566,10 @@ namespace Emby.MediaHealth.ScheduledTasks
                 try
                 {
                     var episodes = taken.Where(f => f.Value.HasFlag(FixWhat.Episode)).Select(f => f.Key).ToList();
+                    var anyTitle = new HashSet<string>(taken.Where(f => f.Value.HasFlag(FixWhat.EpisodeAnyTitle)).Select(f => f.Key), StringComparer.OrdinalIgnoreCase);
                     if (episodes.Count > 0)
                     {
-                        foreach (var result in FixEpisodes(plugin, episodes, state, log))
+                        foreach (var result in FixEpisodes(plugin, episodes, state, log, anyTitle))
                         {
                             if (result.Value == null) ok++;
                             else { failed++; log.Warn($"Not renamed {result.Key}: {result.Value}"); }
@@ -573,7 +578,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                     }
                     var deletes = taken.Where(f => f.Value.HasFlag(FixWhat.Delete)).Select(f => f.Key).ToList();
                     if (deletes.Count > 0) DeleteFiles(plugin, state, deletes, log, ref ok, ref failed);
-                    foreach (var fix in taken.Where(f => (f.Value & ~(FixWhat.Episode | FixWhat.Delete)) != FixWhat.None))
+                    foreach (var fix in taken.Where(f => (f.Value & ~(FixWhat.Episode | FixWhat.EpisodeAnyTitle | FixWhat.Delete)) != FixWhat.None))
                     {
                         string why = null;
                         try
@@ -608,6 +613,39 @@ namespace Emby.MediaHealth.ScheduledTasks
         /// it again. For an episode it is the show that is matched again.
         /// </summary>
         /// <returns>null when Emby was asked, else why not.</returns>
+        /// <summary>
+        /// The file name is right and Emby shows another episode: Emby's number is set to the file's, the ids of the
+        /// wrong episode go, and Emby fetches the episode again by its new number. Same season only. No file is touched.
+        /// </summary>
+        private string EpisodeToFile(string path, HealthState state, ILogger log)
+        {
+            if (!state.Results.TryGetValue(path, out var r) || !r.Issues.Any(i => i.Kind == Kinds.EpisodeMismatch)) return "it is no longer on the list";
+            var file = Episodes.FromFileName(path);
+            if (!file.HasValue) return "the file name has no episode number Emby can read";
+            if (!(_library.FindByPath(path, false) is Episode ep)) return "Emby has no episode for it; scan the library first";
+            if (ep.ParentIndexNumber != file.Value.Season)
+                return $"Emby has it in season {ep.ParentIndexNumber?.ToString() ?? "(none)"} and the file name says season {file.Value.Season}: moving it to another season is done with Identify in Emby";
+            var was = Episodes.Tag(ep.ParentIndexNumber ?? 0, ep.IndexNumber ?? 0, Math.Max(ep.IndexNumber ?? 0, ep.IndexNumberEnd ?? 0)) + " \"" + ep.Name + "\"";
+            ep.IndexNumber = file.Value.First;
+            ep.IndexNumberEnd = file.Value.Last > file.Value.First ? file.Value.Last : (int?)null;
+            // The wrong episode's ids and title would lead every provider straight back to it.
+            ep.ProviderIds = new MediaBrowser.Model.Entities.ProviderIdDictionary();
+            var title = Episodes.FileTitle(path);
+            if (!string.IsNullOrWhiteSpace(title)) ep.Name = title;
+            ep.UpdateToRepository(ItemUpdateType.MetadataEdit);
+            _providers.QueueRefresh(ep.InternalId, new MetadataRefreshOptions(_files)
+            {
+                ReplaceAllMetadata = true,
+                ReplaceAllImages = true,
+                MetadataRefreshMode = MetadataRefreshMode.FullRefresh,
+                ImageRefreshMode = MetadataRefreshMode.FullRefresh
+            }, RefreshPriority.High);
+            r.Issues.RemoveAll(i => i.Kind == Kinds.EpisodeMismatch);
+            if (r.Issues.Count == 0) state.Results.Remove(path);
+            log.Info($"Set Emby's episode number for \"{path}\" to the file's, {Episodes.Tag(file.Value.Season, file.Value.First, file.Value.Last)} (Emby had it as {was}), and asked Emby to fetch it again. To undo, set the number back with Edit metadata in Emby.");
+            return null;
+        }
+
         private string Rematch(string path, HealthState state, ILogger log)
         {
             if (!state.Results.TryGetValue(path, out var r)) return "it is no longer on the list";
@@ -710,7 +748,8 @@ namespace Emby.MediaHealth.ScheduledTasks
         /// in the file name. Asked of Emby again here: the list on the page can be minutes old.
         /// </summary>
         /// <returns>Each path with null when renamed, else why not.</returns>
-        private Dictionary<string, string> FixEpisodes(Plugin plugin, List<string> paths, HealthState state, ILogger log)
+        /// <param name="anyTitle">The files whose person said Emby is right although the titles differ: renamed all the same.</param>
+        private Dictionary<string, string> FixEpisodes(Plugin plugin, List<string> paths, HealthState state, ILogger log, HashSet<string> anyTitle)
         {
             var results = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var wants = new List<EpisodeRenamer.Want>();
@@ -722,7 +761,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             {
                 if (!(_library.FindByPath(path, false) is Episode ep)) { results[path] = "Emby has no episode for it; scan the library first"; continue; }
                 if (ep.IndexNumber == null || ep.ParentIndexNumber == null) { results[path] = "Emby has no season and episode number for it"; continue; }
-                if (!Episodes.Judge(path, ep.ParentIndexNumber, ep.IndexNumber, ep.IndexNumberEnd, ep.Name).Any(i => i.Kind == Kinds.EpisodeRenumbered))
+                if (!Episodes.Judge(path, ep.ParentIndexNumber, ep.IndexNumber, ep.IndexNumberEnd, ep.Name).Any(i => i.Kind == Kinds.EpisodeRenumbered || i.Kind == Kinds.EpisodeMismatch && anyTitle.Contains(path)))
                 {
                     results[path] = "there is nothing left to fix, or Emby's title for it no longer matches the file name: it is left as it is";
                     continue;
@@ -750,12 +789,12 @@ namespace Emby.MediaHealth.ScheduledTasks
             // Why a file wasn't renamed goes on its row, so the page says it without opening the log.
             foreach (var r in results.Where(x => x.Value != null))
                 if (state.Results.TryGetValue(r.Key, out var record))
-                    foreach (var i in record.Issues.Where(i => i.Kind == Kinds.EpisodeRenumbered))
+                    foreach (var i in record.Issues.Where(i => i.Kind == Kinds.EpisodeRenumbered || i.Kind == Kinds.EpisodeMismatch))
                         i.Again = $"Not renamed {DateTime.Now:d MMM HH:mm}: {r.Value}.";
             if (done.Renamed.Count == 0) { done.Record(state); return results; }
 
             var moved = new YearFixer.Renamed { Paths = new Dictionary<string, string>(done.Renamed, StringComparer.OrdinalIgnoreCase) };
-            YearFixer.Remap(state, moved, Kinds.EpisodeRenumbered, Kinds.DuplicateEpisode);
+            YearFixer.Remap(state, moved, Kinds.EpisodeRenumbered, Kinds.EpisodeMismatch, Kinds.DuplicateEpisode);
             done.Record(state);
             plugin.SaveState(state);
             plugin.NoteRename(moved);

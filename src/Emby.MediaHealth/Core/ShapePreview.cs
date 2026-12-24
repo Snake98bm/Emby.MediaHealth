@@ -1,0 +1,39 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
+namespace Emby.MediaHealth.Core
+{
+    /// <summary>
+    /// The side-by-side look at a file with an unusual picture shape: one picture from the file, shown as it plays
+    /// now and at the shapes it was most likely made for. Which one is right can only be seen (are faces and circles
+    /// round?), so nothing here is ever chosen for the person.
+    /// </summary>
+    public static class ShapePreview
+    {
+        /// <summary>
+        /// 4:3 for everything; 16:9 too for a full-width DVD picture (704 or 720 across), the only old size that was
+        /// sold in both shapes. Video-CD sizes were always 4:3.
+        /// </summary>
+        public static List<(string Label, Ratio Shape, string Action)> Options(int width)
+        {
+            var options = new List<(string, Ratio, string)> { ("4:3", new Ratio(4, 3), "shape43") };
+            if (width >= 704) options.Add(("16:9", new Ratio(16, 9), "shape169"));
+            return options;
+        }
+
+        /// <summary>How many moments of the film can be stepped through: one picture may have no face or round thing in it.</summary>
+        public const int Spots = 5;
+
+        /// <summary>Moment 1 to 5: at 15, 30, 45, 60 and 75% of the film, clear of titles and credits.</summary>
+        public static double SecondsAt(int spot, double duration) =>
+            Math.Max(0, duration) * (0.15 * Math.Min(Spots, Math.Max(1, spot)));
+
+        /// <summary>One picture at <paramref name="seconds"/> (the most typical of the next 24, which steps past a black or fading one), as stored (no stretch), at most 640 across, as a JPEG on stdout.</summary>
+        public static IList<string> FrameArgs(string path, double seconds) => new List<string>
+        {
+            "-v", "error", "-nostdin", "-ss", seconds.ToString("0.###", CultureInfo.InvariantCulture), "-i", path,
+            "-map", "0:V:0", "-frames:v", "1", "-vf", "thumbnail=24,scale='min(640,iw)':-2,setsar=1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"
+        };
+    }
+}

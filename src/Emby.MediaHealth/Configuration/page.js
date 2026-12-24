@@ -4,7 +4,7 @@ define(['loading'], function (loading) {
     var pluginId = '27febe6d-0e83-4dcd-a564-2cecaf4780c2';
     var bools = ['CheckMovies', 'CheckEpisodes', 'CheckNewFiles', 'RunSideBySide', 'PauseWhilePlaying', 'DecodeTests', 'AutoFixPixelShape', 'KeepChecksums', 'AutoTrimSilentTail', 'LimitFixSpeed', 'NotifyOnFindings', 'ShowInSidebar', 'AutoUpdate', 'RestartForUpdate', 'UpdateToBeta'];
     var ints = ['HeavyJobsAtOnce', 'MaxMinutesPerRun', 'MaxReadMBps', 'ZeroSampleStepMiB', 'RecheckDays', 'DeepCheckMaxMinutes', 'KeepBackupDays', 'KeepLogDays', 'SilentBelowDb'];
-    var texts = ['OnlyPathContains', 'SkipExtensions', 'BackupMode', 'BackupFolder', 'DeepCheck'];
+    var texts = ['OnlyPathContains', 'SkipExtensions', 'BackupMode', 'BackupFolder', 'DeepCheck', 'TmdbApiKey'];
 
     function api() { return globalThis.ApiClient || window.ApiClient; }
     function getJson(path, query) { return api().getJSON(api().getUrl(path, query)); }
@@ -125,6 +125,84 @@ define(['loading'], function (loading) {
             if (r.Running) timer = setTimeout(refresh, 10000);
         }
 
+        // Starts the item in this browser at a given second. Emby's own player does the playing; when it can't be
+        // reached from a plugin page, the item's page is opened and the time is said instead.
+        function playFrom(f, say) {
+            var options = { ids: [f.ItemId], startPositionTicks: Math.round(f.PlayAt * 10000000), serverId: api().serverId() };
+            function fallback() {
+                say('Could not start it from here. The item is open now: play it' + (f.PlayAt > 0 ? ' and jump to ' + f.PlayAtText : '') + '.');
+                window.location.hash = '#!/item?id=' + f.ItemId + '&serverId=' + api().serverId();
+            }
+            function start(m) {
+                var manager = m && (m.default || m.playbackManager || m);
+                if (!manager || typeof manager.play !== 'function') return fallback();
+                try { Promise.resolve(manager.play(options)).catch(fallback); } catch (e) { fallback(); }
+            }
+            try {
+                if (window.Emby && typeof window.Emby.importModule === 'function')
+                    window.Emby.importModule('./modules/common/playback/playbackmanager.js').then(start, fallback);
+                else if (typeof require === 'function') require(['playbackManager'], start, fallback);
+                else fallback();
+            } catch (e) { fallback(); }
+        }
+
+        // The side-by-side pictures stay open through the page's own refreshes: kept by path.
+        var shapePreviews = {};
+
+        function shapeBox(f, g, draw) {
+            var box = h('div', { class: 'mh-shapes' });
+            // Which moment is shown, and the pictures already fetched: { spot: 1, got: { 1: promise } }.
+            function state() { return shapePreviews[f.Path]; }
+            function show(p) {
+                box.innerHTML = '';
+                var spots = p.Spots || 1, spot = p.Spot || 1;
+                function step(by) { state().spot = (spot - 1 + by + spots) % spots + 1; load(); }
+                var nav = h('div', { class: 'mh-shapenav' }, [
+                    h('button', { type: 'button', class: 'mh-btn mh-small', text: '◀', title: 'The moment before', onclick: function () { step(-1); } }),
+                    h('span', { text: 'Picture ' + spot + ' of ' + spots + (p.At ? ' (at ' + p.At + ')' : '') }),
+                    h('button', { type: 'button', class: 'mh-btn mh-small', text: '▶', title: 'The next moment', onclick: function () { step(1); } })
+                ]);
+                if (!p.Jpeg) { if (p.Spots) box.appendChild(nav); box.appendChild(h('div', { class: 'mh-help', text: p.Note || 'No picture could be read.' })); return; }
+                var high = 150, src = 'data:image/jpeg;base64,' + p.Jpeg;
+                var name = String(f.Path || '').split(/[\\/]/).pop();
+                function figure(label, shape, action) {
+                    var parts = [
+                        h('img', { src: src, alt: label, style: 'display:block;height:' + high + 'px;width:' + Math.round(high * shape) + 'px' }),
+                        h('div', { class: 'mh-help', text: label })
+                    ];
+                    if (action) parts.push(h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Set to ' + action.Label, title: 'Writes a copy shown at this shape (no re-encode), checks it, and keeps the original as a backup', onclick: function () {
+                        if (!window.confirm('Set the picture shape of this file to ' + action.Label + '?\n' + name + '\nThe video is copied, not re-encoded, and the original is kept as a backup.')) return;
+                        post('MediaHealth/Fix', { Paths: f.Path, Kind: g.Kind, Action: action.Action }).then(draw);
+                    } }));
+                    return h('div', { class: 'mh-shape' }, parts);
+                }
+                var row = [figure('As it plays now (' + p.Width + '×' + p.Height + ', ' + p.Now.toFixed(2) + ':1)', p.Now, null)];
+                (p.Options || []).forEach(function (o) { row.push(figure('At ' + o.Label + ' (' + o.Shape.toFixed(2) + ':1)', o.Shape, o.Action ? o : null)); });
+                box.appendChild(nav);
+                box.appendChild(h('div', { class: 'mh-shaperow' }, row));
+                box.appendChild(h('div', { class: 'mh-help', text: 'Pick the one where faces and round things look right. The arrows show other moments of the film.' + (p.Note ? ' ' + p.Note : '') }));
+            }
+            function load() {
+                var st = state(), spot = st.spot;
+                if (!st.got[spot]) {
+                    if (!box.firstChild) box.textContent = 'Reading a picture from the file…';
+                    else box.style.opacity = '.5';
+                    st.got[spot] = getJson('MediaHealth/ShapePreview', { Path: f.Path, Spot: spot });
+                }
+                st.got[spot].then(function (p) {
+                    box.style.opacity = '';
+                    if (state() === st && st.spot === spot) show(p);
+                }, function () { box.style.opacity = ''; delete st.got[spot]; if (state() === st) box.textContent = 'Could not read it.'; });
+            }
+            var button = h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Compare shapes side by side', onclick: function () {
+                if (state()) { delete shapePreviews[f.Path]; box.innerHTML = ''; return; }
+                shapePreviews[f.Path] = { spot: 1, got: {} };
+                load();
+            } });
+            if (state()) load();
+            return h('div', { style: 'margin-top:.3em' }, [button, box]);
+        }
+
         function itemLink(f) {
             if (!f.ItemId) return h('span', { text: f.Name || f.Path });
             return h('a', { href: '#!/item?id=' + f.ItemId + '&serverId=' + api().serverId(), class: 'button-link', text: f.Name || f.Path });
@@ -169,9 +247,21 @@ define(['loading'], function (loading) {
                     // Under it, per row: read this one file again now, and (where the group's fix is a delete) delete it.
                     var rowButtons = [ignore];
                     if (!f.Ignored) {
-                        rowButtons.push(h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Check if playable', title: 'Reads this file again now and tests whether it opens and plays', onclick: function () {
+                        // An automatic test, not a player: the row says so, and shows waiting, checking and the result.
+                        var recheck = h('button', { type: 'button', class: 'mh-btn mh-small', text: f.Job ? 'Test queued' : 'Check if playable', title: 'An automatic test: the server reads this file again and tests whether it opens and its start and end play. Nothing opens or plays here; the result appears on this row.', onclick: function () {
+                            recheck.disabled = true;
+                            recheck.textContent = 'Test queued';
                             post('MediaHealth/Fix', { Paths: f.Path, Kind: g.Kind, Action: 'recheck' }).then(draw);
-                        } }));
+                        } });
+                        if (f.Job) recheck.disabled = true;
+                        rowButtons.push(recheck);
+                        if (f.PlayAt !== null && f.PlayAt !== undefined && f.ItemId) {
+                            var playSaid = h('div', { class: 'mh-help' });
+                            rowButtons.push(h('button', { type: 'button', class: 'mh-btn mh-small', text: f.PlayAt > 0 ? 'Play from ' + f.PlayAtText : 'Play', title: f.PlayAt > 0 ? 'Plays it in this browser, starting 10 seconds before the spot, so you can see it for yourself' : 'Plays it in this browser from the start', onclick: function () {
+                                playFrom(f, function (t) { playSaid.textContent = t; });
+                            } }));
+                            rowButtons.push(playSaid);
+                        }
                         if (g.Confirm && f.CanFix) rowButtons.push(h('button', { type: 'button', class: 'mh-btn mh-small mh-danger', text: 'Delete file', onclick: function () {
                             var name = String(f.Path || '').split(/[\\/]/).pop();
                             if (!window.confirm('Delete this file?\n' + name)) return;
@@ -179,6 +269,8 @@ define(['loading'], function (loading) {
                         } }));
                     }
                     var extra = [];
+                    if (f.Job) extra.push(h('div', { class: 'mh-job', text: f.Job + '. The result will show here.' }));
+                    if (f.ShapePreview && !f.Ignored) extra.push(shapeBox(f, g, draw));
                     if (f.Suggest) {
                         extra.push(h('div', { class: 'mh-suggest' }, [
                             'Suggested match: ',
@@ -252,7 +344,7 @@ define(['loading'], function (loading) {
                     // while the server is still answering can't send the same files again.
                     if (sending) return;
                     sending = true;
-                    var button = action === 'match' ? matchButton : fixButton, label = button.textContent;
+                    var button = action ? matchButton : fixButton, label = button.textContent;
                     Array.prototype.forEach.call(table.querySelectorAll('input[data-path]:checked'), function (c) { c.checked = false; });
                     enable();
                     button.textContent = 'Sent ' + paths.length + ' file' + (paths.length === 1 ? '' : 's') + '…';
@@ -264,7 +356,8 @@ define(['loading'], function (loading) {
                 }
                 var sending = false;
                 var fixButton = h('button', { type: 'button', class: 'mh-btn mh-primary', text: g.FixLabel || 'Fix ticked files', onclick: function () { send(''); } });
-                var matchButton = g.MatchNote ? h('button', { type: 'button', class: 'mh-btn mh-primary', text: 'Re-match ticked files to the suggested match', onclick: function () { send('match'); } }) : null;
+                var matchButton = g.MatchNote ? h('button', { type: 'button', class: 'mh-btn mh-primary', text: 'Re-match ticked files to the suggested match', onclick: function () { send('match'); } })
+                    : g.AltLabel ? h('button', { type: 'button', class: 'mh-btn mh-primary', text: g.AltLabel, onclick: function () { send(g.AltAction); } }) : null;
                 // Nothing ticked, nothing to press.
                 var fineButton = h('button', { type: 'button', class: 'mh-btn mh-small', text: 'Mark ticked as fine', onclick: function () {
                     var paths = Array.prototype.map.call(table.querySelectorAll('input[data-path]:checked'), function (c) { return c.getAttribute('data-path'); });
@@ -298,7 +391,7 @@ define(['loading'], function (loading) {
                 table.addEventListener('change', enable);
                 enable();
                 var buttons = fixable ? h('div', { style: 'padding:0 1em' }, [
-                    matchButton ? h('div', { class: 'mh-buttons' }, [matchButton, h('span', { class: 'mh-help', text: g.MatchNote })]) : null,
+                    matchButton ? h('div', { class: 'mh-buttons' }, [matchButton, h('span', { class: 'mh-help', text: g.MatchNote || g.AltNote })]) : null,
                     h('div', { class: 'mh-buttons' }, [fixButton, h('span', { class: 'mh-help', text: g.FixNote || '' })])
                 ]) : null;
                 var listBox = h('div', { class: 'mh-scroll' }, [table]);

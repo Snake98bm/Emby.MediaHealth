@@ -157,6 +157,8 @@ namespace Emby.MediaHealth.Core
             : null;
 
         /// <summary>What the "Re-match" button under a wrong-match group does.</summary>
+        public const string EpisodeRenameNote = "For rows where Emby shows the right episode and the file name has the wrong number. Renames the ticked files to Emby's number, with the files that go with them (.nfo, subtitles, .bif, backups), then has Emby scan the library. A whole season is done together, so tick every shifted file of the season at once. The title in the file name stays as it is. Renaming back undoes it.";
+        public const string EpisodeToFileNote = "For rows where the file name is right and Emby shows the wrong episode. Play the file first to see which episode it is. Sets Emby's episode number to the file's and has Emby fetch that episode's title, text and picture again. No file is renamed. Same season only; for anything else use Identify in Emby. Edit metadata in Emby puts the old number back.";
         public const string MatchNote = "For files where Emby matched the wrong title. Has Emby match the ticked files to the suggested title shown on their line (the same as Identify in Emby) and fetch its metadata and pictures again. No file is renamed or changed, apart from the .nfo Emby saves. Look the suggestion up first; Identify in Emby puts another match back.";
 
         /// <summary>The broad kinds the Problems tab sorts its groups under, in the order shown.</summary>

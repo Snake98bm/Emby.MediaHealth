@@ -394,6 +394,30 @@ namespace Emby.MediaHealth
             lock (_fixLock) return _fixQueue.Any(f => (f.Value == FixWhat.Recheck) == rechecks) || !rechecks && _restoreQueue.Count > 0;
         }
 
+        /// <summary>
+        /// What a click on this file is doing right now, for its row on the page: "Waiting to be checked again
+        /// (2 ahead of it)", "Being checked again now"; null when nothing was clicked for it.
+        /// </summary>
+        internal string JobOf(string path)
+        {
+            lock (_fixLock)
+            {
+                if (_inHand.TryGetValue(path, out var hand))
+                    return hand == FixWhat.Recheck ? "Being checked again now" : "Being worked on now: " + ScheduledTasks.FixWork.What(hand);
+                if (!_fixQueue.TryGetValue(path, out var what)) return null;
+                var recheck = what == FixWhat.Recheck;
+                var mine = ClickedAt(path);
+                var bulk = _bulk.Contains(path);
+                var ahead = _fixQueue.Count(f => (f.Value == FixWhat.Recheck) == recheck && !PathEquals(f.Key, path)
+                    && (recheck && _bulk.Contains(f.Key) != bulk ? bulk : ClickedAt(f.Key) < mine))
+                    + _inHand.Count(f => (f.Value == FixWhat.Recheck) == recheck);
+                return (recheck ? "Waiting to be checked again" : "Waiting: " + ScheduledTasks.FixWork.What(what))
+                    + (ahead > 0 ? $" ({ahead} ahead of it)" : " (next)");
+            }
+        }
+
+        private static bool PathEquals(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
         /// <summary>The clicks that wait for a queue's work in hand to end, as lines for the page.</summary>
         internal List<string> WaitingFixes(bool rechecks)
         {

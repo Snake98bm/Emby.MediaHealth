@@ -98,6 +98,9 @@ namespace Emby.MediaHealth.Core
         public long ZeroStepBytes { get; set; } = 16 * ZeroScan.MiB;
         public bool DecodeTests { get; set; } = true;
 
+        /// <summary>How long the deep check waits before it reads on after a read that broke off (a share that stalled).</summary>
+        public int ReadAgainWaitSeconds { get; set; } = 20;
+
         /// <summary>Read the whole file: a checksum for later bit-rot checks, and every block of zeros.</summary>
         public bool FullRead { get; set; } = true;
         public TimeSpan ToolTimeout { get; set; } = TimeSpan.FromMinutes(3);
@@ -361,6 +364,7 @@ namespace Emby.MediaHealth.Core
             var running = System.Diagnostics.Stopwatch.StartNew();
             double from = 0;
             long framesBefore = 0;
+            var readAgain = 0;
 
             while (true)
             {
@@ -377,6 +381,7 @@ namespace Emby.MediaHealth.Core
                 long partFrames = 0;
                 var held = false;
                 var timedOut = false;
+                var readBroke = new List<string>();
                 ProcessResult r = null;
                 using (var stop = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 using (var watchEnd = new CancellationTokenSource())
@@ -420,6 +425,7 @@ namespace Emby.MediaHealth.Core
                                 {
                                     outcome.ErrorCount++;
                                     if (outcome.Errors.Count < 5) outcome.Errors.Add(line.Trim());
+                                    if (DeepCheck.ReadBrokeOff(line)) readBroke.Add(line.Trim());
                                 }
                             }).ConfigureAwait(false);
                     }
@@ -446,6 +452,21 @@ namespace Emby.MediaHealth.Core
                     // An ffmpeg too old for the read cap: once more without it.
                     cap = new List<string>();
                     lock (gate) { outcome.Errors.Clear(); outcome.ErrorCount = 0; }
+                    continue;
+                }
+                // The read stopped well before the end. A share that stalled says the same as a file cut short, so
+                // it is read on from a little before that spot, twice at most. A file that really ends there stops
+                // at the same place again and is listed then.
+                if (r != null && readBroke.Count > 0 && readAgain < 2 && duration - outcome.PictureEnd > 30 && outcome.PictureEnd > part + 1)
+                {
+                    readAgain++;
+                    lock (gate)
+                    {
+                        outcome.ErrorCount = Math.Max(0, outcome.ErrorCount - readBroke.Count);
+                        outcome.Errors.RemoveAll(e => readBroke.Contains(e));
+                    }
+                    await Task.Delay(TimeSpan.FromSeconds(options.ReadAgainWaitSeconds), ct).ConfigureAwait(false);
+                    from = Math.Max(part, outcome.PictureEnd - 10);
                     continue;
                 }
                 if (r != null) { outcome.ExitCode = r.ExitCode; break; }
