@@ -675,6 +675,14 @@ namespace Emby.MediaHealth
                             : avi ? "An AVI can't hold a picture shape, so the button copies it into an MKV with the shape set. Nothing is re-encoded, and the AVI is kept as the backup: Restore puts it back." : null,
                         Options = ShapePreview.Options(video.width).Select(o => new ShapeOptionDto { Label = o.Label, Shape = Math.Round(o.Shape.Value, 3), Action = cannot == null ? o.Action : null, ToMkv = avi && cannot == null }).ToList()
                     };
+                    // Kept in memory for this copy of the file: the page fetches every listed file's pictures ahead,
+                    // and a page opened again gets them at once.
+                    var key = ShapePreview.Key(path, spot, FileStamp.OrNull(path));
+                    if (ShapePreview.Kept.TryGet(key, out var kept))
+                    {
+                        dto.Jpeg = Convert.ToBase64String(kept);
+                        return dto;
+                    }
                     var (result, bytes) = await runner.RunFfmpegBinary<byte[]>(ShapePreview.FrameArgs(path, at), stream =>
                     {
                         using (var memory = new System.IO.MemoryStream())
@@ -683,6 +691,7 @@ namespace Emby.MediaHealth
                             return memory.ToArray();
                         }
                     }, limit.Token).ConfigureAwait(false);
+                    if (bytes != null && bytes.Length >= 100) ShapePreview.Kept.Put(key, bytes);
                     if (bytes == null || bytes.Length < 100) return new ShapePreviewDto { Note = "No picture could be read from the file" + (result.Success ? "." : ": " + result.StdErr.Trim().Split('\n').LastOrDefault()) };
                     dto.Jpeg = Convert.ToBase64String(bytes);
                     return dto;

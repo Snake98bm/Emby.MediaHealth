@@ -29,6 +29,37 @@ namespace Emby.MediaHealth.Core
         public static double SecondsAt(int spot, double duration) =>
             Math.Max(0, duration) * Math.Min(Spots, Math.Max(1, spot)) / (Spots + 1);
 
+        /// <summary>Names one picture of one copy of a file: another size or date is another copy.</summary>
+        public static string Key(string path, int spot, FileStamp stamp) =>
+            string.Format(CultureInfo.InvariantCulture, "{0}|{1}|{2}|{3}", (path ?? "").ToUpperInvariant(), spot, stamp?.Size, stamp?.LastWriteTicksUtc);
+
+        /// <summary>The pictures made lately, in memory only: 150 of them at most (some 15 MB), the oldest go first.</summary>
+        public static readonly PictureCache Kept = new PictureCache(150);
+
+        public sealed class PictureCache
+        {
+            private readonly int _most;
+            private readonly Dictionary<string, byte[]> _pictures = new Dictionary<string, byte[]>();
+            private readonly Queue<string> _order = new Queue<string>();
+
+            public PictureCache(int most) { _most = Math.Max(1, most); }
+
+            public bool TryGet(string key, out byte[] picture)
+            {
+                lock (_pictures) return _pictures.TryGetValue(key, out picture);
+            }
+
+            public void Put(string key, byte[] picture)
+            {
+                lock (_pictures)
+                {
+                    if (!_pictures.ContainsKey(key)) _order.Enqueue(key);
+                    _pictures[key] = picture;
+                    while (_order.Count > _most) _pictures.Remove(_order.Dequeue());
+                }
+            }
+        }
+
         /// <summary>One picture at <paramref name="seconds"/> (the most typical of the next 24, which steps past a black or fading one), as stored (no stretch), at most 1280 across, as a JPEG on stdout.</summary>
         public static IList<string> FrameArgs(string path, double seconds) => new List<string>
         {

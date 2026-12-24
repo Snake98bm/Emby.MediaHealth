@@ -545,6 +545,16 @@ public class ChecksTests
         Assert.Equal(new[] { 100.0, 200, 300, 400, 500, 600, 700, 800, 900, 1000 }, Enumerable.Range(1, 10).Select(i => Math.Round(ShapePreview.SecondsAt(i, 1100))));
         Assert.Equal(1000, Math.Round(ShapePreview.SecondsAt(99, 1100)));
         Assert.Equal(100, Math.Round(ShapePreview.SecondsAt(0, 1100)));
+        var kept = new ShapePreview.PictureCache(2);
+        var stamp = new FileStamp { Size = 5, LastWriteTicksUtc = 7 };
+        kept.Put(ShapePreview.Key("/a/b.mkv", 1, stamp), new byte[] { 1 });
+        kept.Put(ShapePreview.Key("/a/b.mkv", 2, stamp), new byte[] { 2 });
+        Assert.True(kept.TryGet(ShapePreview.Key("/A/b.mkv", 2, stamp), out var picture));
+        Assert.Equal(new byte[] { 2 }, picture);
+        // Another copy of the file is another picture, and the oldest goes when it is full.
+        Assert.False(kept.TryGet(ShapePreview.Key("/a/b.mkv", 2, new FileStamp { Size = 6, LastWriteTicksUtc = 7 }), out _));
+        kept.Put(ShapePreview.Key("/a/b.mkv", 3, stamp), new byte[] { 3 });
+        Assert.False(kept.TryGet(ShapePreview.Key("/a/b.mkv", 1, stamp), out _));
     }
 
     [Theory]
