@@ -26,7 +26,7 @@ public class MediaRemoverTests : IDisposable
     }
 
     private static void List(HealthState state, string path, Issue issue) =>
-        state.Results[path] = new FileResult { Name = Path.GetFileName(path), Issues = new List<Issue> { issue } };
+        state.Results[path] = new FileResult { Name = Path.GetFileName(path), Stamp = FileStamp.OrNull(path), Issues = new List<Issue> { issue } };
 
     private bool Root(string dir) => string.Equals(dir.TrimEnd(Path.DirectorySeparatorChar), Path.Combine(_dir, "Movies"), StringComparison.OrdinalIgnoreCase)
                                      || string.Equals(dir.TrimEnd(Path.DirectorySeparatorChar), _dir, StringComparison.OrdinalIgnoreCase);

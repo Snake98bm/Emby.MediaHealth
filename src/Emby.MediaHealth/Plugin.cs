@@ -21,6 +21,8 @@ namespace Emby.MediaHealth
             State = new StateStore(appPaths.PluginConfigurationsPath, json);
             LogDirectory = Path.Combine(appPaths.PluginConfigurationsPath, RunLog.FolderName);
             RunLog.MoveFrom(appPaths.LogDirectoryPath, LogDirectory);
+            RewriteList.Own = RewriteList.PathIn(appPaths.PluginConfigurationsPath, RewriteList.MediaHealthFile);
+            RenameList.Own = Path.Combine(appPaths.PluginConfigurationsPath, RenameList.FileName);
             OtherPlugins = new OtherPluginRecords(appPaths.PluginConfigurationsPath, json);
             RunLog.KeepDays = () => Configuration.KeepLogDays;
             Slots = new JobSlots(() => Configuration.RunSideBySide ? Math.Min(4, Math.Max(1, Configuration.HeavyJobsAtOnce)) : 1);
@@ -145,7 +147,7 @@ namespace Emby.MediaHealth
             {
                 lock (StateGate)
                 {
-                    if (state.InProgress == null && state.Renaming.Count == 0 && StateStore.LastFallback == null) return;
+                    if (state.InProgress == null && state.Renaming.Count == 0 && state.Copying.All(BackupManager.PartInUse) && StateStore.LastFallback == null) return;
                     CrashRepair.Run(state, Backups, Configuration.BackupFolder, say);
                     SaveState(state);
                 }
@@ -202,7 +204,9 @@ namespace Emby.MediaHealth
                 foreach (var op in _ignoreOps)
                 {
                     state.Ignored.RemoveAll(k => string.Equals(k, op.Key, StringComparison.OrdinalIgnoreCase));
-                    if (!op.Value) state.Ignored.Add(op.Key);
+                    if (op.Value) { state.IgnoredFiles.Remove(op.Key); continue; }
+                    state.Ignored.Add(op.Key);
+                    state.MarkIgnored(op.Key);
                 }
                 if (take) _ignoreOps.Clear();
             }
@@ -212,19 +216,50 @@ namespace Emby.MediaHealth
         private readonly object _cleanupLock = new object();
 
         /// <summary>The Backups tab's clean-up of backup files on no list. <paramref name="roots"/> gives the library folders.</summary>
-        internal CleanupJob Cleanup(Func<IEnumerable<string>> roots)
+        /// <param name="videos">The videos Emby lists now, so the backups on record follow a renamed or moved folder first.</param>
+        internal CleanupJob Cleanup(Func<IEnumerable<string>> roots, Func<ICollection<string>> videos)
         {
             lock (_cleanupLock)
             {
                 return _cleanup ?? (_cleanup = new CleanupJob(roots,
-                    () => State.Load().Backups.Select(b => b.BackupPath).ToList(),
-                    () => ScheduledTasks.FixMediaTask.Now != null || ScheduledTasks.FixWork.DeleteNow != null || HasQueuedWork ? "A fix is being done right now. Try again when it has finished." : null,
-                    line =>
+                    () =>
                     {
-                        try { File.AppendAllText(Path.Combine(LogDirectory, CleanupLogName()), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} Info  {line}{Environment.NewLine}"); }
-                        catch (Exception) { }
-                    }));
+                        List<string> listed = null;
+                        FollowMoves(null, videos(), CleanupLine);
+                        WithState(s => listed = s.Backups.Select(b => b.BackupPath).ToList());
+                        return listed;
+                    },
+                    () => ScheduledTasks.FixMediaTask.Now != null || ScheduledTasks.FixWork.DeleteNow != null || HasQueuedWork ? "A fix is being done right now. Try again when it has finished." : null,
+                    CleanupLine, () => Backups == BackupMode.BackupFolder ? Configuration.BackupFolder : null));
             }
+        }
+
+        private void CleanupLine(string line)
+        {
+            try { File.AppendAllText(Path.Combine(LogDirectory, CleanupLogName()), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} Info  {line}{Environment.NewLine}"); }
+            catch (Exception) { }
+        }
+
+        /// <summary>
+        /// The backups on record follow videos that were moved or renamed since the last check, as at the start of a
+        /// check: before a look for backup files on no list, and before a restore.
+        /// </summary>
+        /// <param name="state">The list a job works on; null: the shared one.</param>
+        internal void FollowMoves(HealthState state, ICollection<string> videos, Action<string> say)
+        {
+            if (videos == null || videos.Count == 0) return;
+            void Follow(HealthState s)
+            {
+                var moved = MovedVideos.Reconnect(s, videos);
+                foreach (var m in moved) say?.Invoke($"{m.Key} is now {m.Value}: its backup and marks follow it");
+                if (moved.Count > 0) SaveState(s);
+            }
+            try
+            {
+                if (state == null) WithState(Follow);
+                else lock (StateGate) Follow(state);
+            }
+            catch (Exception ex) { say?.Invoke("Couldn't look for moved videos: " + ex.Message); }
         }
 
         // One clean-up log per day, named so the Logs tab and the run log clean-up both find it.

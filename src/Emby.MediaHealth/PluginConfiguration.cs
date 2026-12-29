@@ -1,3 +1,4 @@
+using System;
 using MediaBrowser.Model.Plugins;
 
 namespace Emby.MediaHealth
@@ -98,12 +99,23 @@ namespace Emby.MediaHealth
         /// <summary>Sound after the picture ends counts as silent when its loudest sample is at or below this, in dB.</summary>
         public int SilentBelowDb { get; set; } = -50;
 
+        /// <summary>
+        /// <see cref="SilentBelowDb"/> as it is used: an emptied box saved 0, at which every sound counts as silent.
+        /// Nothing louder than -20 dB is ever taken for silence.
+        /// </summary>
+        internal int SilentDb => SilentBelowDb > -20 ? -50 : SilentBelowDb;
+
         /// <summary>NextToOriginal, BackupFolder or None, as in SubRemover.</summary>
         public string BackupMode { get; set; } = "NextToOriginal";
         public string BackupFolder { get; set; } = "";
 
         /// <summary>Backups older than this are deleted at the start of a run (0 = keep them).</summary>
         public int KeepBackupDays { get; set; } = 30;
+
+        /// <summary>No fix starts that would leave less than this free where the video is, or in the backup folder (GB, 0 = no limit).</summary>
+        public int KeepFreeGb { get; set; } = 100;
+
+        internal long KeepFreeBytes => (long)Math.Max(0, KeepFreeGb) << 30;
 
         public int KeepLogDays { get; set; } = 30;
 

@@ -17,6 +17,8 @@ namespace Emby.MediaHealth.Core
         /// <summary>How far above an episode its show's folder is looked for (Show/Season 01/Disc 1/file).</summary>
         public const int MaxLevelsUp = 3;
 
+        internal const string RemovedNote = "Unreadable metadata file removed";
+
         /// <summary>The unreadable .nfo files that belong to this video: its own, and its show's tvshow.nfo.</summary>
         public static List<string> Broken(string videoPath)
         {
@@ -57,7 +59,7 @@ namespace Emby.MediaHealth.Core
                 if (!result.Success) { problem = Path.GetFileName(nfo) + ": " + result.Message; continue; }
                 if (result.NewBackup != null)
                 {
-                    result.NewBackup.Changes = new List<string> { $"Unreadable metadata file removed ({why}), so Emby can write a new one" };
+                    result.NewBackup.Changes = new List<string> { $"{RemovedNote} ({why}), so Emby can write a new one" };
                     state.Backups.Add(result.NewBackup);
                 }
                 removed.Add(nfo);

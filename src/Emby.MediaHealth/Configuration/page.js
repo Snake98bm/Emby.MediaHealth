@@ -3,7 +3,7 @@ define(['loading'], function (loading) {
 
     var pluginId = '27febe6d-0e83-4dcd-a564-2cecaf4780c2';
     var bools = ['CheckMovies', 'CheckEpisodes', 'CheckNewFiles', 'RunSideBySide', 'PauseWhilePlaying', 'DecodeTests', 'AutoFixPixelShape', 'KeepChecksums', 'AutoTrimSilentTail', 'LimitFixSpeed', 'NotifyOnFindings', 'ShowInSidebar', 'AutoUpdate', 'RestartForUpdate', 'UpdateToBeta'];
-    var ints = ['HeavyJobsAtOnce', 'MaxMinutesPerRun', 'MaxReadMBps', 'ZeroSampleStepMiB', 'RecheckDays', 'DeepCheckMaxMinutes', 'KeepBackupDays', 'KeepLogDays', 'SilentBelowDb'];
+    var ints = ['HeavyJobsAtOnce', 'MaxMinutesPerRun', 'MaxReadMBps', 'ZeroSampleStepMiB', 'RecheckDays', 'DeepCheckMaxMinutes', 'KeepBackupDays', 'KeepLogDays', 'KeepFreeGb', 'SilentBelowDb'];
     var texts = ['OnlyPathContains', 'SkipExtensions', 'BackupMode', 'BackupFolder', 'DeepCheck', 'TmdbApiKey'];
 
     function api() { return globalThis.ApiClient || window.ApiClient; }
@@ -347,7 +347,7 @@ define(['loading'], function (loading) {
                         }
                         if (g.Confirm && f.CanFix) rowButtons.push(h('button', { type: 'button', class: 'mh-btn mh-small mh-danger', text: 'Delete file', onclick: function () {
                             var name = String(f.Path || '').split(/[\\/]/).pop();
-                            if (!window.confirm('Delete this file?\n' + name)) return;
+                            if (!window.confirm('Delete this file?\n' + name + '\n\nA film\'s own folder goes with it (subtitles, .nfo, pictures) when no other video is in it.')) return;
                             post('MediaHealth/Fix', { Paths: f.Path, Kind: g.Kind, Action: '' }).then(draw);
                         } }));
                     }
@@ -658,6 +658,14 @@ define(['loading'], function (loading) {
             (Array.isArray(list) ? list : []).forEach(function (l) {
                 var row = document.createElement('div');
                 row.className = 'mh-librow';
+                if (l.NotChecked) {
+                    var no = document.createElement('span');
+                    no.className = 'mh-help';
+                    no.textContent = l.Name + (l.Holds ? ' (' + l.Holds + ')' : '') + ': not checked, MediaHealth looks at films and TV episodes only';
+                    row.appendChild(no);
+                    box.appendChild(row);
+                    return;
+                }
                 var label = document.createElement('label');
                 label.className = 'mh-check';
                 var input = document.createElement('input');
@@ -711,6 +719,12 @@ define(['loading'], function (loading) {
                     view.querySelectorAll('.mhSavedNote').forEach(function (x) { x.textContent = 'Not saved: fill in the full path of the backup folder, like D:\\Backups or /mnt/backups.'; });
                     return Promise.reject('nofolder');
                 }
+                // An emptied box used to be saved as 0, at which every sound counts as silent.
+                if (!(c.SilentBelowDb <= -20)) {
+                    loading.hide();
+                    view.querySelectorAll('.mhSavedNote').forEach(function (x) { x.textContent = 'Not saved: "Counts as silent at or below" must be -20 dB or lower, like -50.'; });
+                    return Promise.reject('nosilence');
+                }
                 if (librariesLoaded) {
                     var libs = chosenLibraries();
                     if (view.querySelectorAll('.mhLibrary').length && !view.querySelectorAll('.mhLibrary:checked').length) {
@@ -735,7 +749,7 @@ define(['loading'], function (loading) {
                 view.querySelectorAll('.mhSavedNote').forEach(function (x) { x.textContent = 'Saved.'; });
             }, function (why) {
                 loading.hide();
-                if (why === 'nolib' || why === 'nofolder') return;
+                if (why === 'nolib' || why === 'nofolder' || why === 'nosilence') return;
                 view.querySelectorAll('.mhSavedNote').forEach(function (x) { x.textContent = 'Could not save.'; });
             });
         });

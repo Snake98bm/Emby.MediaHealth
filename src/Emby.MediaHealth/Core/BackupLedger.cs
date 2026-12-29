@@ -20,9 +20,14 @@ namespace Emby.MediaHealth.Core
 
         private static bool SamePath(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
+        /// <summary>The backup of a file that was taken away on purpose: never the original of a file put at that name later.</summary>
+        internal static bool IsRemoved(BackupEntry b) =>
+            b.Deleted || b.RemoveFolder
+            || b.Changes != null && b.Changes.Any(c => c != null && (c.StartsWith("Deleted from the list", StringComparison.Ordinal) || c.StartsWith(NfoFixer.RemovedNote, StringComparison.Ordinal)));
+
         /// <summary>This file's backups that count: not ones of an earlier file of the same name.</summary>
         public static List<BackupEntry> For(HealthState state, string path) =>
-            state.Backups.Where(b => !b.Superseded && SamePath(b.OriginalPath, path)).OrderBy(b => b.CreatedUtc).ToList();
+            state.Backups.Where(b => !b.Superseded && !IsRemoved(b) && SamePath(b.OriginalPath, path)).OrderBy(b => b.CreatedUtc).ToList();
 
         /// <summary>Whether the file as it is now is the one MediaHealth wrote when (or after) it made this backup.</summary>
         public static bool IsOurOutput(BackupEntry backup, FileStamp current)

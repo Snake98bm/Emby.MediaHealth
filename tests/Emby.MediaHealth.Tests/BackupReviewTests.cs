@@ -340,6 +340,7 @@ public sealed class BackupReviewTests : IDisposable
         var state = new HealthState();
         state.Results[good] = new FileResult { Issues = { new Issue(Kinds.DuplicateEpisode, "x") { Others = new List<string> { bad } } } };
         state.Results[bad] = new FileResult { Issues = { new Issue(Kinds.DuplicateEpisode, "x") { Others = new List<string> { good } }, new Issue(Kinds.DeepErrors, "broken") } };
+        foreach (var f in new[] { good, bad }) state.Results[f].Stamp = FileStamp.Of(f);
         Assert.Contains("damaged list", MediaRemover.Remove(new[] { good }, state, BackupMode.None, null, _ => false, _log)[good]);
         Assert.True(File.Exists(good));
         // Marked as fine: it counts as a good copy again.

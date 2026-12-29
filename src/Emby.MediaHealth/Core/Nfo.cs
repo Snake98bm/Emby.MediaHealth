@@ -96,12 +96,20 @@ namespace Emby.MediaHealth.Core
             if (text[0] != '<') return null;
             var first = Parse(text);
             if (first == null) return null;
-            // Kodi allows a link on a line after the XML: judge the XML up to its closing tag.
+            // Kodi allows a link on a line after the XML, and one block per episode for a file that holds two: the XML is
+            // judged up to its first closing tag, as Emby reads it, and every further block by itself.
             foreach (var root in Roots)
             {
                 var close = "</" + root + ">";
-                var at = text.LastIndexOf(close, StringComparison.OrdinalIgnoreCase);
-                if (at > 0 && Parse(text.Substring(0, at + close.Length)) == null) return null;
+                var rest = text;
+                var fine = 0;
+                for (int at; rest.StartsWith("<", StringComparison.Ordinal) && (at = rest.IndexOf(close, StringComparison.OrdinalIgnoreCase)) > 0;)
+                {
+                    if (Parse(rest.Substring(0, at + close.Length)) != null) { fine = 0; break; }
+                    fine++;
+                    rest = rest.Substring(at + close.Length).Trim('﻿', ' ', '\t', '\r', '\n', '\0');
+                }
+                if (fine > 0 && !rest.StartsWith("<" + root, StringComparison.OrdinalIgnoreCase)) return null;
             }
             return "it is not readable XML (" + first + ")";
         }

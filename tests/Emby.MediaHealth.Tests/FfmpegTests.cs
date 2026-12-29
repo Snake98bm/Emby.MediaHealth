@@ -38,7 +38,14 @@ public sealed class FfmpegTests : IDisposable
 
     private void NeedFfmpeg()
     {
-        if (_runner == null) Assert.Skip("ffmpeg not found on PATH (or MEDIAHEALTH_FFMPEG_DIR)");
+        if (_runner == null) Missing();
+    }
+
+    /// <summary>Skips the test, or fails it where ffmpeg was meant to be installed (the Linux build).</summary>
+    internal static void Missing()
+    {
+        Assert.False(Environment.GetEnvironmentVariable("MEDIAHEALTH_NEED_FFMPEG") == "1", "ffmpeg is missing, so the tests on real videos can't run");
+        Assert.Skip("ffmpeg not found on PATH (or MEDIAHEALTH_FFMPEG_DIR)");
     }
 
     private async Task<string> Make(string name, int seconds, string extra = null, string ext = ".mkv")

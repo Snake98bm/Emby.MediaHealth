@@ -32,6 +32,9 @@ jobs:
         run: dotnet build src/Emby.MediaHealth/Emby.MediaHealth.csproj -c Release -nologo
 
       - name: Test
+        # On Linux the tests that run real ffmpeg must run: a failed install is a failed build, not a skip.
+        env:
+          MEDIAHEALTH_NEED_FFMPEG: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
         run: dotnet test -c Release
 
       - name: Check it also compiles against the Emby 4.10 SDK
@@ -44,14 +47,22 @@ jobs:
           name: Emby.MediaHealth-${{ github.sha }}
           path: src/Emby.MediaHealth/bin/Release/netstandard2.0/Emby.MediaHealth.dll
 
+  # Only after both systems passed: the plugin installs what is published here by itself.
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Emby.MediaHealth-${{ github.sha }}
+
       - name: Publish GitHub Release for version tags
-        if: matrix.os == 'windows-latest' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: pwsh
+          TAG: ${{ github.ref_name }}
         # A tag with a dash (v1.1.0-beta.1) is a beta: published as a GitHub pre-release, which only plugins with
         # "Update to beta versions" on install.
         run: |
-          $extra = @()
-          if ('${{ github.ref_name }}'.Contains('-')) { $extra += '--prerelease' }
-          gh release create "${{ github.ref_name }}" src/Emby.MediaHealth/bin/Release/netstandard2.0/Emby.MediaHealth.dll --title "${{ github.ref_name }}" --generate-notes @extra
+          case "$TAG" in *-*) extra=--prerelease ;; *) extra= ;; esac
+          gh release create "$TAG" Emby.MediaHealth.dll --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes $extra

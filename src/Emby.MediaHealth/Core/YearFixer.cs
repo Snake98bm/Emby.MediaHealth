@@ -64,13 +64,15 @@ namespace Emby.MediaHealth.Core
         }
 
         /// <returns>What was renamed, or null and why not. On a failure every name is put back as it was.</returns>
-        public static (Renamed Done, string Problem) Rename(string videoPath, int newYear)
+        /// <param name="own">The folder that is the item's own: a film's, or an episode's show's. Null: the folder the video is in.</param>
+        /// <param name="libraryFolders">The folders the libraries point at: neither one of them nor one above is ever renamed.</param>
+        public static (Renamed Done, string Problem) Rename(string videoPath, int newYear, string own = null, IEnumerable<string> libraryFolders = null)
         {
             var (oldYear, _) = Metadata.FolderYear(videoPath);
             if (oldYear == null) return (null, "no folder above it is named with a year");
             if (oldYear.Value == newYear) return (null, "there is nothing left to fix: the folder already has that year");
             if (newYear < 1880 || newYear > 2200) return (null, $"Emby's year ({newYear}) doesn't look like a year");
-            return RenameFolder(videoPath, name => NewName(name, oldYear.Value, newYear));
+            return RenameFolder(videoPath, name => NewName(name, oldYear.Value, newYear), own, libraryFolders);
         }
 
         private static readonly char[] NotInNames = { '<', '>', '"', '/', '\\', '|', '?', '*' };
@@ -88,7 +90,7 @@ namespace Emby.MediaHealth.Core
         /// becomes "Emby's title (year)", and files inside that are named after the old folder follow. Files with a
         /// name of their own keep it.
         /// </summary>
-        public static (Renamed Done, string Problem) RenameToTitle(string videoPath, string title, int year)
+        public static (Renamed Done, string Problem) RenameToTitle(string videoPath, string title, int year, string own = null, IEnumerable<string> libraryFolders = null)
         {
             var (_, oldName) = Metadata.FolderYear(videoPath);
             if (oldName == null) return (null, "no folder above it is named with a year");
@@ -96,14 +98,20 @@ namespace Emby.MediaHealth.Core
             if (clean.Length == 0) return (null, "Emby has no title for it that can be a folder's name");
             var newName = clean + " " + Tag(year);
             if (string.Equals(newName, oldName, StringComparison.Ordinal)) return (null, "there is nothing left to fix: the folder already has that name");
-            return RenameFolder(videoPath, name => name.Replace(oldName, newName));
+            return RenameFolder(videoPath, name => name.Replace(oldName, newName), own, libraryFolders);
         }
 
         /// <param name="rename">The new name of the folder, and of each file right inside it, from the old one.</param>
-        private static (Renamed Done, string Problem) RenameFolder(string videoPath, Func<string, string> rename)
+        private static (Renamed Done, string Problem) RenameFolder(string videoPath, Func<string, string> rename, string own, IEnumerable<string> libraryFolders)
         {
             var folder = YearFolder(videoPath);
             if (folder == null) return (null, "no folder above it is named with a year");
+            own = (own ?? Path.GetDirectoryName(videoPath) ?? "").TrimEnd('/', '\\');
+            if (!string.Equals(own, folder.TrimEnd('/', '\\'), StringComparison.OrdinalIgnoreCase))
+                return (null, $"the folder with the year (\"{Path.GetFileName(folder)}\") isn't this title's own folder, so it wasn't renamed: other titles may be in it");
+            foreach (var library in libraryFolders ?? Enumerable.Empty<string>())
+                if (string.Equals(library?.TrimEnd('/', '\\'), own, StringComparison.OrdinalIgnoreCase) || BackupPaths.IsInside(library, folder))
+                    return (null, $"\"{Path.GetFileName(folder)}\" is a library's own folder, so it wasn't renamed");
             var parent = Path.GetDirectoryName(folder);
             if (string.IsNullOrEmpty(parent)) return (null, "the folder has no folder above it");
             var target = Path.Combine(parent, rename(Path.GetFileName(folder)));
@@ -156,17 +164,22 @@ namespace Emby.MediaHealth.Core
                 r.Issues.RemoveAll(i => fixedKinds != null && fixedKinds.Length > 0 ? fixedKinds.Contains(i.Kind) : i.Kind == Kinds.YearMismatch || i.Kind == Kinds.TitleMismatch);
                 state.Results[now] = r;
             }
-            state.Ignored = state.Ignored.Select(key =>
+            string Key(string key)
             {
                 var at = key.LastIndexOf('|');
                 return at < 0 ? key : done.Map(key.Substring(0, at)) + key.Substring(at);
-            }).ToList();
+            }
+            state.Ignored = state.Ignored.Select(Key).ToList();
+            var marks = new Dictionary<string, IgnoreMark>(StringComparer.OrdinalIgnoreCase);
+            foreach (var m in state.IgnoredFiles) marks[Key(m.Key)] = m.Value;
+            state.IgnoredFiles = marks;
             state.Restored = state.Restored.Select(done.Map).ToList();
             state.RestoredFiles = state.RestoredFiles.ToDictionary(f => done.Map(f.Key), f => f.Value, StringComparer.OrdinalIgnoreCase);
             foreach (var b in state.Backups)
             {
                 b.OriginalPath = done.Map(b.OriginalPath);
                 b.BackupPath = done.Map(b.BackupPath);
+                if (b.ConvertedTo != null) b.ConvertedTo = done.Map(b.ConvertedTo);
             }
         }
     }

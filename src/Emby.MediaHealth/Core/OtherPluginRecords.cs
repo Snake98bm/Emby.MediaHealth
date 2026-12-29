@@ -40,11 +40,49 @@ namespace Emby.MediaHealth.Core
         private readonly IJsonSerializer _json;
         private readonly List<Record> _records;
         private readonly Func<string, FileStamp> _stampOf;
+        private readonly List<Rewrites> _rewrites;
+
+        /// <summary>Another plugin's list of rewrites (<see cref="RewriteList"/>), read again when it changed.</summary>
+        private sealed class Rewrites
+        {
+            private readonly string _path;
+            private FileStamp _version;
+            private List<RewriteList.Rewrite> _read;
+
+            public Rewrites(string path)
+            {
+                _path = path;
+            }
+
+            /// <summary>What the file with this size and date was made from. Not by path: the video may have been moved since.</summary>
+            public List<FileStamp> StartOf(FileStamp file)
+            {
+                lock (this)
+                {
+                    var version = FileStamp.OrNull(_path);
+                    if (version == null) return new List<FileStamp>();
+                    if (_read == null || !version.Matches(_version))
+                    {
+                        try
+                        {
+                            _read = RewriteList.Read(_path);
+                            _version = version;
+                        }
+                        catch (Exception)
+                        {
+                            if (_read == null) return new List<FileStamp>();
+                        }
+                    }
+                    return _read.Where(r => r.To.Matches(file)).Select(r => r.From).ToList();
+                }
+            }
+        }
 
         public OtherPluginRecords(string configurationsFolder, IJsonSerializer json)
         {
             _json = json;
             _stampOf = FileStamp.OrNull;
+            _rewrites = new[] { RewriteList.SubToolsFile, RewriteList.AudioRemoverFile }.Select(n => new Rewrites(RewriteList.PathIn(configurationsFolder, n))).ToList();
             _records = FileNames.Select(n => new Record { Path = System.IO.Path.Combine(configurationsFolder, n) }).ToList();
         }
 
@@ -63,7 +101,10 @@ namespace Emby.MediaHealth.Core
                 if (record.Backups != null && version.Matches(record.Version)) return record.Backups;
                 try
                 {
-                    var read = _json.DeserializeFromFile<SavedState>(record.Path);
+                    // Opened so that its owner can still save over it meanwhile.
+                    SavedState read;
+                    using (var stream = new FileStream(record.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        read = _json.DeserializeFromStream<SavedState>(stream);
                     if (read != null)
                     {
                         record.Version = version;
@@ -97,6 +138,12 @@ namespace Emby.MediaHealth.Core
                     if (from.Count == 0 && b.BackupPath != null && _stampOf(b.BackupPath) is FileStamp kept) from.Add(kept);
                     if (from.Any(ours.Matches)) return true;
                     foreach (var s in from) todo.Push(s);
+                }
+                // Also rewrites whose backup is gone, or that made none.
+                foreach (var s in _rewrites.SelectMany(r => r.StartOf(file)))
+                {
+                    if (ours.Matches(s)) return true;
+                    todo.Push(s);
                 }
             }
             return false;

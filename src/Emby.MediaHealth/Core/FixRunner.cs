@@ -77,6 +77,15 @@ namespace Emby.MediaHealth.Core
         /// <summary>The library folders: a backup folder that overlaps one is refused.</summary>
         public Func<IEnumerable<string>> LibraryFolders { get; set; }
 
+        /// <summary>What must stay free on the drive after a fix, in bytes ("Keep this much free space"); null or 0 for none.</summary>
+        public Func<long> KeepFree { get; set; }
+
+        /// <summary>
+        /// How long the copy of one film may take. Under the read speed limit it takes as long as the film plays at
+        /// most, so a long film gets its own length and half again on top of the three hours.
+        /// </summary>
+        internal static TimeSpan CopyLimit(Probe probe) => TimeSpan.FromHours(3) + TimeSpan.FromSeconds(1.5 * Math.Min(Math.Max(probe?.Duration ?? 0, 0), 100 * 3600));
+
         /// <summary>For tests: called when the copy is ready, before it takes the video's place.</summary>
         internal Action BeforeSwap { get; set; }
 
@@ -102,6 +111,8 @@ namespace Emby.MediaHealth.Core
         /// delete must not touch that file on the strength of an old finding.
         /// </summary>
         /// <returns>null when it is the same file, or when there is nothing to compare; else what differs.</returns>
+        public static string ChangedSinceCheck(FileResult record, string path) => ChangedSince(record?.Stamp ?? record?.Written, path);
+
         public static string ChangedSince(FileStamp recorded, string path)
         {
             if (recorded == null) return null;
@@ -180,7 +191,7 @@ namespace Emby.MediaHealth.Core
             var was = $"file {container?.ToString() ?? "1:1"}, video {inside?.ToString() ?? "not set"}";
             _log.Info($"Fixing pixel shape of {path}: {was} -> {target}");
             return await Replace(path, start, state, save, mode, backupFolder, ct,
-                () => _fixer.MakeFixedCopy(path, probe, target.Value, TimeSpan.FromHours(3), ct),
+                () => _fixer.MakeFixedCopy(path, probe, target.Value, CopyLimit(probe), ct),
                 $"Pixel shape set to {target} (was: {was}); no re-encode",
                 new[] { Kinds.SarMismatch, Kinds.SarOdd }).ConfigureAwait(false);
         }
@@ -207,7 +218,7 @@ namespace Emby.MediaHealth.Core
                 var mkv = SarFixer.MkvFor(path);
                 _log.Info(string.Format(CultureInfo.InvariantCulture, "Copying {0} into an MKV shown at {1} (it was {2:0.000}, {3}x{4}); no re-encode", path, shape, now, video.width, video.height));
                 return await Replace(path, start, state, save, mode, backupFolder, ct,
-                    () => _fixer.MakeMkvCopy(path, probe, shape, TimeSpan.FromHours(3), ct),
+                    () => _fixer.MakeMkvCopy(path, probe, shape, CopyLimit(probe), ct),
                     string.Format(CultureInfo.InvariantCulture, "Copied into {0} with the picture shape set to {1} (was {2:0.000}); no re-encode. Restore puts the AVI back and removes the MKV", Path.GetFileName(mkv), shape, now),
                     new[] { Kinds.DarOdd, Kinds.SarMismatch, Kinds.SarOdd }, mkv).ConfigureAwait(false);
             }
@@ -217,7 +228,7 @@ namespace Emby.MediaHealth.Core
 
             _log.Info(string.Format(CultureInfo.InvariantCulture, "Setting the picture shape of {0} to {1} (it was {2:0.000}, {3}x{4} with pixel shape {5})", path, shape, now, video.width, video.height, sar));
             return await Replace(path, start, state, save, mode, backupFolder, ct,
-                () => _fixer.MakeShapedCopy(path, probe, shape, TimeSpan.FromHours(3), ct),
+                () => _fixer.MakeShapedCopy(path, probe, shape, CopyLimit(probe), ct),
                 string.Format(CultureInfo.InvariantCulture, "Picture shape set to {0} (was {1:0.000}); no re-encode", shape, now),
                 new[] { Kinds.DarOdd, Kinds.SarMismatch, Kinds.SarOdd }).ConfigureAwait(false);
         }
@@ -239,7 +250,7 @@ namespace Emby.MediaHealth.Core
 
             _log.Info($"Trimming {AudioTail.Span(tail.Length)} of silence off the end of {path} (the picture ends at {AudioTail.Clock(tail.VideoEnd)})");
             return await Replace(path, start, state, save, mode, backupFolder, ct,
-                () => _trimmer.MakeTrimmedCopy(path, probe, tail, TimeSpan.FromHours(3), ct),
+                () => _trimmer.MakeTrimmedCopy(path, probe, tail, CopyLimit(probe), ct),
                 $"Trimmed {AudioTail.Span(tail.Length)} of silent sound after the picture's end at {AudioTail.Clock(tail.VideoEnd)}; no re-encode",
                 new[] { Kinds.AudioTailSilent, Kinds.AudioTailSound }).ConfigureAwait(false);
         }
@@ -262,7 +273,7 @@ namespace Emby.MediaHealth.Core
             var copiesBackup = mode == BackupMode.BackupFolder;
             var room = FreeSpace.Problem(size, FreeSpace.Available(dir), copiesBackup,
                 copiesBackup ? FreeSpace.Available(backupFolder) : null,
-                copiesBackup && FreeSpace.VolumeOf(dir) == FreeSpace.VolumeOf(backupFolder));
+                copiesBackup && FreeSpace.VolumeOf(dir) == FreeSpace.VolumeOf(backupFolder), KeepFree?.Invoke() ?? 0);
             if (room != null) return room;
 
             lock (Gate)
@@ -271,7 +282,7 @@ namespace Emby.MediaHealth.Core
                 state.InProgressBackup = null;
                 save(state);
             }
-            string prepared = null;
+            string prepared = null, part = null;
             try
             {
                 var (temp, problem) = await makeCopy().ConfigureAwait(false);
@@ -282,6 +293,13 @@ namespace Emby.MediaHealth.Core
                 if (copyFirst && Swapped(path, start) == null)
                 {
                     // A whole video to another folder takes minutes: done before the list of results is held.
+                    // On record first: a copy cut short by a hard stop is deleted at the next start.
+                    part = BackupManager.PartFor(path, backupFolder);
+                    lock (Gate)
+                    {
+                        state.Copying.Add(part);
+                        save(state);
+                    }
                     try { prepared = BackupManager.PrepareCopy(path, backupFolder); }
                     catch (Exception ex)
                     {
@@ -306,6 +324,7 @@ namespace Emby.MediaHealth.Core
                     }
                     var result = BackupManager.ReplaceVideo(path, temp, mode, backupFolder, kept?.BackupPath, prepared);
                     prepared = result.Success ? null : prepared;
+                    if (result.Success) RewriteList.Add(path, start, FileStamp.OrNull(path));
                     // A copy in another container (an AVI's MKV) gets its own name; the backup stays the original's.
                     var at = path;
                     if (result.Success && moveTo != null)
@@ -341,15 +360,17 @@ namespace Emby.MediaHealth.Core
                         // The file is new now: the next run checks it in full and saves its new checksum.
                         r.Stamp = null;
                         r.Hash = null;
+                        r.Written = FileStamp.OrNull(path);
                     }
                     return null;
                 }
             }
             finally
             {
-                BackupManager.TryDelete(prepared);
+                BackupManager.PartDone(part);
                 lock (Gate)
                 {
+                    if (part != null) state.Copying.Remove(part);
                     state.InProgress = null;
                     state.InProgressBackup = null;
                     Leftovers.Clean(path);
@@ -372,6 +393,14 @@ namespace Emby.MediaHealth.Core
             lock (gate) entry = state.Backups.FirstOrDefault(b => string.Equals(b.BackupPath, backupPath, StringComparison.OrdinalIgnoreCase));
             if (entry == null) return "that backup isn't on the list";
             if (!File.Exists(entry.BackupPath)) return "the backup file isn't there";
+            var home = Path.GetDirectoryName(entry.OriginalPath);
+            if (string.IsNullOrEmpty(home) || !Directory.Exists(home))
+            {
+                // A share that isn't mounted looks like this too: the film would go to the server's own disk under it.
+                if (Storage.MayBeOffline(entry.OriginalPath)) return $"the folder {home} can't be reached right now (is its drive or share there?), so nothing was restored and the backup stays";
+                // Only a film that was deleted from the list lost its folder on purpose.
+                if (!IsDeletedFile(entry)) return $"the folder {home} isn't there any more (renamed or moved?), so nothing was restored and the backup stays. Run a check, so the backup follows its video, or copy the backup file by hand";
+            }
             try
             {
                 if (!string.Equals(Path.GetDirectoryName(entry.BackupPath), Path.GetDirectoryName(entry.OriginalPath), StringComparison.OrdinalIgnoreCase))
@@ -421,9 +450,7 @@ namespace Emby.MediaHealth.Core
 
         /// <summary>A backup of a file that was deleted on purpose (from the list, or an unreadable .nfo): nothing is meant to be in its place.</summary>
         internal static bool IsDeletedFile(BackupEntry b) =>
-            b.Deleted || b.RemoveFolder || BackupCleanup.IsSubtitle(b.OriginalPath ?? "")
-            // (Deleted by a version before 0.6.1.)
-            || b.Changes != null && b.Changes.Any(c => c != null && c.StartsWith("Deleted from the list", StringComparison.Ordinal));
+            BackupLedger.IsRemoved(b) || BackupCleanup.IsSubtitle(b.OriginalPath ?? "");
 
         private static bool Present(string path)
         {
@@ -445,6 +472,18 @@ namespace Emby.MediaHealth.Core
                 if (!IsDeletedFile(b) && !Present(b.OriginalPath) && !BackupCleanup.ConfirmedGone(b.BackupPath))
                 {
                     log.Info($"Kept old backup {b.BackupPath}: its video is missing or empty, so it may be the only copy");
+                    continue;
+                }
+                // The backup of an AVI: what counts is the MKV made from it.
+                if (b.ConvertedTo != null && !Present(b.ConvertedTo) && !BackupCleanup.ConfirmedGone(b.BackupPath))
+                {
+                    log.Info($"Kept old backup {b.BackupPath}: {b.ConvertedTo}, which was made from it, is missing or empty, so it may be the only copy");
+                    continue;
+                }
+                var film = b.ConvertedTo ?? (IsDeletedFile(b) ? null : b.OriginalPath);
+                if (film != null && MediaRemover.ListedDamaged(state, film) && !BackupCleanup.ConfirmedGone(b.BackupPath))
+                {
+                    log.Info($"Kept old backup {b.BackupPath}: {film} is on the list as damaged, so this may be the last good copy. It goes once that is replaced or marked as fine");
                     continue;
                 }
                 switch (BackupCleanup.Remove(b.BackupPath, out var why))

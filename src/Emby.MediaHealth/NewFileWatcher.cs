@@ -38,6 +38,20 @@ namespace Emby.MediaHealth
         public void Run()
         {
             _library.ItemAdded += OnAdded;
+            _current = this;
+            // Asked often (every missing file), so Emby's answer is kept for a minute.
+            var asked = DateTime.MinValue;
+            var folders = new System.Collections.Generic.List<string>();
+            Core.Storage.LibraryFolders = () =>
+            {
+                lock (_lock)
+                {
+                    if (DateTime.UtcNow - asked < TimeSpan.FromMinutes(1)) return folders;
+                    folders = CheckMediaTask.LibraryFolders(_library);
+                    asked = DateTime.UtcNow;
+                    return folders;
+                }
+            };
             ResumeAfterUpdate();
             ResumeQueues();
             // On a thread of its own: a share may take a while to answer.
@@ -117,6 +131,21 @@ namespace Emby.MediaHealth
             _library.ItemAdded -= OnAdded;
             lock (_lock) { _timer?.Dispose(); _timer = null; }
             _resume?.Dispose();
+        }
+
+        private static NewFileWatcher _current;
+
+        /// <summary>A run found files that were still being written: with "Check new files" on they get another look in a while.</summary>
+        internal static void AgainSoon()
+        {
+            if (Plugin.Instance?.Configuration.CheckNewFiles == true) _current?.Arm(TimeSpan.FromMinutes(15));
+        }
+
+        /// <summary>Starts the task for jobs that were queued by another job.</summary>
+        internal static void StartQueued()
+        {
+            try { _current?._tasks.QueueScheduledTask<FixMediaTask>(); }
+            catch (Exception) { }
         }
 
         /// <summary>Whether an added item is one the check would read, by the settings.</summary>

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 
 namespace Emby.MediaHealth.Core
 {
@@ -24,6 +25,19 @@ namespace Emby.MediaHealth.Core
                 if (done != null) say(done);
                 Leftovers.Clean(video);
                 state.InProgress = null;
+            }
+            // Copies into the backup folder that were cut short.
+            foreach (var part in state.Copying.Where(p => !BackupManager.PartInUse(p)).ToList())
+            {
+                if (File.Exists(part))
+                {
+                    BackupManager.TryDelete(part);
+                    if (File.Exists(part)) continue;
+                    say($"Deleted the half-made backup copy {part}");
+                }
+                // (Its folder isn't there right now: kept on the list and looked at again.)
+                else if (!Directory.Exists(Path.GetDirectoryName(part) ?? "")) continue;
+                state.Copying.Remove(part);
             }
             foreach (var line in EpisodeRenamer.Repair(state, mode, backupFolder)) say(line);
         }

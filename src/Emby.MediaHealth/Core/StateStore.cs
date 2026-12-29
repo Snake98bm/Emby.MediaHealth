@@ -86,9 +86,33 @@ namespace Emby.MediaHealth.Core
         /// <summary>The deep check this file has had ("Keyframes" or "Full"); null when none. It is done once per level.</summary>
         public string Deep { get; set; }
 
+        /// <summary>
+        /// Size and date of the file a fix wrote, until the next check reads it (<see cref="Stamp"/> is empty meanwhile):
+        /// another file put in its place is still told from it.
+        /// </summary>
+        public FileStamp Written { get; set; }
+
+        /// <summary>The file was changed while it was being checked (a copy still going on): what was found is not kept. Never saved.</summary>
+        internal bool Changed;
+
+        /// <summary>The path is a folder (a disc's files), not a file. Never saved.</summary>
+        internal bool IsFolder;
+
+        /// <summary>Emby has the file, but the settings leave it out (its library, type or path): kept on record, not shown.</summary>
+        public bool LeftOut { get; set; }
+
         /// <summary>The size Emby has for a file that hasn't been read yet (no <see cref="Stamp"/>): for the list only.</summary>
         public long SizeHint { get; set; }
         public List<Issue> Issues { get; set; } = new List<Issue>();
+    }
+
+    /// <summary>The file a "Mark as fine" was given for.</summary>
+    public class IgnoreMark
+    {
+        public FileStamp Stamp { get; set; }
+
+        /// <summary>For "contents changed": the finding's text, which names the checksum that was accepted.</summary>
+        public string Detail { get; set; }
     }
 
     public class RunSummary
@@ -149,7 +173,62 @@ namespace Emby.MediaHealth.Core
         /// <summary>"path|kind" findings the user marked as fine: they stay off the problem list.</summary>
         public List<string> Ignored { get; set; } = new List<string>();
 
+        /// <summary>For the entries of <see cref="Ignored"/>: which file was marked, so a new copy in its place is judged afresh.</summary>
+        public Dictionary<string, IgnoreMark> IgnoredFiles { get; set; } = new Dictionary<string, IgnoreMark>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Notes for which file a "Mark as fine" was given.</summary>
+        public void MarkIgnored(string key)
+        {
+            var at = key.LastIndexOf('|');
+            if (at <= 0 || !Results.TryGetValue(key.Substring(0, at), out var r)) { IgnoredFiles.Remove(key); return; }
+            var kind = key.Substring(at + 1);
+            IgnoredFiles[key] = new IgnoreMark
+            {
+                Stamp = r.Stamp ?? r.Written,
+                Detail = kind == Kinds.ContentsChanged ? r.Issues.FirstOrDefault(i => i.Kind == kind)?.Detail : null
+            };
+        }
+
+        /// <summary>
+        /// A file was just read: "Mark as fine" stands for the file it was given for, also after MediaHealth, SubTools
+        /// or AudioRemover changed that file, but not for another copy put in its place. What Emby says about the item
+        /// (its match, its number) is no matter of the copy and stays marked.
+        /// </summary>
+        /// <param name="had">The file's record before this check; tells marks from before 0.7.0 which file they were for.</param>
+        /// <returns>The kinds that are shown again.</returns>
+        public List<string> RefreshIgnored(string path, FileResult now, FileResult had, Func<FileStamp, FileStamp, bool> changedByUs, Func<string, bool> aboutEmby)
+        {
+            var again = new List<string>();
+            if (now?.Stamp == null) return again;
+            foreach (var key in Ignored.Where(k => k.Length > path.Length && k[path.Length] == '|' && k.StartsWith(path, StringComparison.OrdinalIgnoreCase)).ToList())
+            {
+                var kind = key.Substring(path.Length + 1);
+                if (aboutEmby != null && aboutEmby(kind)) continue;
+                IgnoredFiles.TryGetValue(key, out var mark);
+                var then = mark?.Stamp ?? had?.Stamp ?? had?.Written;
+                var issue = now.Issues.FirstOrDefault(i => i.Kind == kind);
+                var other = then != null && !then.Matches(now.Stamp) && !now.Stamp.Matches(had?.Written) && !(changedByUs != null && changedByUs(then, now.Stamp));
+                // The same file, but its contents changed once more.
+                var changedAgain = kind == Kinds.ContentsChanged && issue != null && mark?.Detail != null && mark.Detail != issue.Detail;
+                if (other || changedAgain)
+                {
+                    Ignored.RemoveAll(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
+                    IgnoredFiles.Remove(key);
+                    again.Add(kind);
+                    continue;
+                }
+                IgnoredFiles[key] = new IgnoreMark { Stamp = now.Stamp, Detail = kind == Kinds.ContentsChanged ? issue?.Detail ?? mark?.Detail : null };
+            }
+            return again;
+        }
+
         public List<BackupEntry> Backups { get; set; } = new List<BackupEntry>();
+
+        /// <summary>The id written into each backup folder's marker file, by folder: another disk or an empty mount point has none or another.</summary>
+        public Dictionary<string, string> BackupFolders { get; set; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Copies being written into the backup folder right now; one left by a hard stop is deleted at the next start.</summary>
+        public List<string> Copying { get; set; } = new List<string>();
 
         /// <summary>Checksums of files Emby no longer lists at their old path, for the copy check of a moved file.</summary>
         public List<DepartedFile> Departed { get; set; } = new List<DepartedFile>();
@@ -258,6 +337,9 @@ namespace Emby.MediaHealth.Core
                     Nfo.Regroup(r.Issues);
                 }
                 state.Ignored = state.Ignored ?? new List<string>();
+                state.IgnoredFiles = new Dictionary<string, IgnoreMark>(state.IgnoredFiles ?? new Dictionary<string, IgnoreMark>(), StringComparer.OrdinalIgnoreCase);
+                state.BackupFolders = new Dictionary<string, string>(state.BackupFolders ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
+                state.Copying = state.Copying ?? new List<string>();
                 state.Backups = state.Backups ?? new List<BackupEntry>();
                 state.Restored = state.Restored ?? new List<string>();
                 state.RestoredFiles = new Dictionary<string, FileStamp>(state.RestoredFiles ?? new Dictionary<string, FileStamp>(), StringComparer.OrdinalIgnoreCase);
@@ -275,11 +357,23 @@ namespace Emby.MediaHealth.Core
                 // Through to the disk before the swap, so a power cut can't leave an empty record behind the new name.
                 try { using (var f = new FileStream(temp, FileMode.Open, FileAccess.ReadWrite)) f.Flush(true); } catch (Exception) { }
                 // One step, so a crash never leaves the record half-written or missing; the one before it is the second copy.
-                if (File.Exists(_path) && new FileInfo(_path).Length > 0) File.Replace(temp, _path, _path + PreviousSuffix);
-                else
+                // On Windows it can't be replaced for the moment SubTools or AudioRemover (or a virus scanner) reads it.
+                for (var attempt = 1; ; attempt++)
                 {
-                    if (File.Exists(_path)) File.Delete(_path);
-                    File.Move(temp, _path);
+                    try
+                    {
+                        if (File.Exists(_path) && new FileInfo(_path).Length > 0) File.Replace(temp, _path, _path + PreviousSuffix);
+                        else
+                        {
+                            if (File.Exists(_path)) File.Delete(_path);
+                            File.Move(temp, _path);
+                        }
+                        return;
+                    }
+                    catch (Exception ex) when (attempt < 8 && (ex is IOException || ex is UnauthorizedAccessException) && File.Exists(temp))
+                    {
+                        System.Threading.Thread.Sleep(100 * attempt);
+                    }
                 }
             }
         }

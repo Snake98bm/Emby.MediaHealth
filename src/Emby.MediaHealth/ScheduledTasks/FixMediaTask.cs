@@ -219,8 +219,17 @@ namespace Emby.MediaHealth.ScheduledTasks
         {
             int ok = 0, failed = 0;
             plugin.RepairAfterCrash(state, line => log.Warn(line));
-            foreach (var b in restores)
+            // A folder renamed or moved since the last check: the backup is where its video is now.
+            var entries = new Dictionary<string, BackupEntry>(StringComparer.OrdinalIgnoreCase);
+            if (restores.Count > 0)
             {
+                lock (plugin.StateGate)
+                    foreach (var b in restores) entries[b] = state.Backups.FirstOrDefault(x => string.Equals(x.BackupPath, b, StringComparison.OrdinalIgnoreCase));
+                plugin.FollowMoves(state, CheckMediaTask.EveryPath(_library), line => log.Info(line));
+            }
+            foreach (var clicked in restores)
+            {
+                var b = entries.TryGetValue(clicked, out var at) && at != null ? at.BackupPath : clicked;
                 if (cancellationToken.IsCancellationRequested) continue;
                 string video, why;
                 lock (plugin.StateGate) video = state.Backups.FirstOrDefault(x => string.Equals(x.BackupPath, b, StringComparison.OrdinalIgnoreCase))?.OriginalPath;
@@ -249,7 +258,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                     if (alone) plugin.RewriteGate.Release();
                     if (claimed && video != null) plugin.Claims.Release(video);
                 }
-                plugin.RestoreDone(b);
+                plugin.RestoreDone(clicked);
                 if (why == null) ok++;
                 else { failed++; log.Warn($"Not restored {b}: {why}"); }
             }
@@ -258,7 +267,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
             Func<int> cap = () => plugin.Configuration.LimitFixSpeed ? plugin.ReadCapMBps() : 0;
             var runner = new FixRunner(checker, new SarFixer(ffmpeg, checker) { MaxReadMBps = cap }, log, new TailTrimmer(ffmpeg, checker) { MaxReadMBps = cap })
-            { SilentBelowDb = plugin.Configuration.SilentBelowDb, Gate = plugin.StateGate, Other = plugin.OtherPlugins, LibraryFolders = LibraryFolders };
+            { SilentBelowDb = plugin.Configuration.SilentDb, Gate = plugin.StateGate, Other = plugin.OtherPlugins, LibraryFolders = LibraryFolders, KeepFree = () => plugin.Configuration.KeepFreeBytes };
             // A file under a new name (an AVI's MKV) is only known to Emby after a scan.
             runner.Renamed = (from, to) =>
             {
@@ -310,7 +319,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                 }
                 finally
                 {
-                    foreach (var copy in prepared.Values) BackupManager.TryDelete(copy);
+                    CopiesDone(plugin, state, prepared.Values);
                     foreach (var path in mine) plugin.Claims.Release(path);
                 }
             }
@@ -452,7 +461,7 @@ namespace Emby.MediaHealth.ScheduledTasks
         private bool Replaced(Plugin plugin, HealthState state, string path, ILogger log)
         {
             if (!state.Results.TryGetValue(path, out var r)) return false;
-            var why = FixRunner.ChangedSince(r.Stamp, path);
+            var why = FixRunner.ChangedSinceCheck(r, path);
             if (why == null) return false;
             foreach (var i in r.Issues) i.Again = $"Not touched {DateTime.Now:d MMM HH:mm}: {why}.";
             log.Warn($"Left alone {path}: {why}");
@@ -486,19 +495,35 @@ namespace Emby.MediaHealth.ScheduledTasks
             {
                 if (BackupProblem(plugin, state) != null) return no;
                 may = paths.Where(p => MediaRemover.WhyNot(p, paths, state) == null
-                    && (!state.Results.TryGetValue(p, out var r) || FixRunner.ChangedSince(r.Stamp, p) == null)).ToList();
+                    && (!state.Results.TryGetValue(p, out var r) || FixRunner.ChangedSinceCheck(r, p) == null)).ToList();
             }
             foreach (var path in may)
             {
                 try
                 {
-                    var room = FreeSpace.Problem(new System.IO.FileInfo(path).Length, null, true, FreeSpace.Available(folder), false);
+                    var room = FreeSpace.Problem(new System.IO.FileInfo(path).Length, null, true, FreeSpace.Available(folder), false, plugin.Configuration.KeepFreeBytes);
                     if (room != null) no[path] = room;
-                    else prepared[path] = BackupManager.PrepareCopy(path, folder);
+                    else
+                    {
+                        // On record first: a copy cut short by a hard stop is deleted at the next start.
+                        var part = BackupManager.PartFor(path, folder);
+                        lock (plugin.StateGate)
+                        {
+                            state.Copying.Add(part);
+                            plugin.SaveState(state);
+                        }
+                        prepared[path] = BackupManager.PrepareCopy(path, folder);
+                    }
                 }
                 catch (Exception ex) { no[path] = "it couldn't be copied to the backup folder: " + ex.Message; }
             }
             return no;
+        }
+
+        private static void CopiesDone(Plugin plugin, HealthState state, ICollection<string> copies)
+        {
+            foreach (var copy in copies) BackupManager.PartDone(copy);
+            lock (plugin.StateGate) state.Copying.RemoveAll(c => !BackupManager.PartInUse(c) && !System.IO.File.Exists(c));
         }
 
         private void DeleteFiles(Plugin plugin, HealthState state, List<string> deletes, ILogger log, ref int ok, ref int failed,
@@ -521,12 +546,19 @@ namespace Emby.MediaHealth.ScheduledTasks
             // Without the list of library folders no folder is removed at all.
             Func<string, bool> isRoot = dir => roots == null || roots.Contains(dir.TrimEnd('\\', '/'), StringComparer.OrdinalIgnoreCase);
             var gone = 0;
-            foreach (var result in MediaRemover.Remove(deletes, state, plugin.Backups, plugin.Configuration.BackupFolder, isRoot, log, prepared, p => _library.FindByPath(p, false) is Episode))
+            var first = new List<string>();
+            foreach (var result in MediaRemover.Remove(deletes, state, plugin.Backups, plugin.Configuration.BackupFolder, isRoot, log, prepared, p => _library.FindByPath(p, false) is Episode, first))
             {
                 if (result.Value == null) { ok++; gone++; }
                 else { failed++; log.Warn($"Not deleted {result.Key}: {result.Value}"); }
             }
             plugin.SaveState(state);
+            if (first.Count > 0)
+            {
+                // The copy that would stay was never read: it is now, so the delete can be clicked again after.
+                plugin.QueueFixes(first.Distinct(StringComparer.OrdinalIgnoreCase).Select(p => new KeyValuePair<string, FixWhat>(p, FixWhat.Recheck)));
+                NewFileWatcher.StartQueued();
+            }
             if (gone > 0)
             {
                 try { _library.QueueLibraryScan(); }
@@ -642,7 +674,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                     }
                     finally
                     {
-                        foreach (var copy in prepared.Values) BackupManager.TryDelete(copy);
+                        CopiesDone(plugin, state, prepared.Values);
                     }
                     FixMediaTask.LastResult = $"{DateTime.Now:d MMM HH:mm}: {ok} deleted, {failed} not deleted" + (failed > 0 ? $" (see log {log.FileName})" : "") + ".";
                     log.Summary(FixMediaTask.LastResult);
@@ -807,18 +839,35 @@ namespace Emby.MediaHealth.ScheduledTasks
         {
             FileResult old;
             lock (plugin.StateGate)
-                if (!state.Results.TryGetValue(path, out old)) return "it is no longer on the list";
+                if (!state.Results.TryGetValue(path, out old))
+                {
+                    // The other copy of an episode, asked for because the one on the list is to be deleted.
+                    if (!(_library.FindByPath(path, false) is BaseItem item)) return "it is no longer on the list";
+                    old = new FileResult { Name = item.Name, ItemId = item.Id.ToString("N") };
+                }
             if (!System.IO.File.Exists(path)) return "it isn't there right now (deleted, or its drive or share is offline)";
             var cfg = plugin.Configuration;
             var options = new CheckOptions
             {
-                ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb,
+                ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentDb,
                 DeepLevel = DeepCheck.Level(cfg.DeepCheck), DeepLimit = TimeSpan.FromMinutes(Math.Max(0, cfg.DeepCheckMaxMinutes)), DeepMaxReadMBps = plugin.ReadCapMBps()
             };
             var limiter = new ReadLimiter(() => (long)plugin.ReadCapMBps() * 1000 * 1000);
             var tools = await checker.ToolsProblem(ct).ConfigureAwait(false);
             if (tools != null) return tools;
+            if (Discs.Is(path)) return "it is a disc image or part of a disc, which MediaHealth doesn't check";
             var r = await checker.Check(path, options, limiter, ct).ConfigureAwait(false);
+            if (r.IsFolder) return "it is a folder (a disc's files), which MediaHealth doesn't check";
+            if (r.Changed) return "it was being written while it was read; try again when the copy is done";
+            if (r.Stamp == null && old.Stamp != null)
+            {
+                lock (plugin.StateGate)
+                {
+                    old.Issues.RemoveAll(i => i.Kind == Kinds.Missing);
+                    old.Issues.InsertRange(0, r.Issues);
+                }
+                return r.Issues.Count == 0 ? "it can't be reached right now (drive or share offline?)" : "it isn't there any more";
+            }
             if (r.Stamp == null && r.Issues.Count == 0) return "it can't be reached right now (drive or share offline?)";
             lock (plugin.StateGate)
             {
@@ -829,6 +878,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             var copy = cfg.KeepChecksums ? CopyCheck.Judge(path, r, state.Results, state.Departed ?? new List<DepartedFile>()) : null;
             if (copy != null) r.Issues.Insert(0, copy);
             r.Issues.AddRange(old.Issues.Where(i => CheckMediaTask.EmbySide.Contains(i.Kind) || i.Kind == Kinds.DuplicateEpisode));
+            state.RefreshIgnored(path, r, old, (then, now) => plugin.OtherPlugins.ChangedInPlace(path, then, now), CheckMediaTask.EmbySide.Contains);
             state.Results[path] = r;
             var found = r.Issues.Where(i => !CheckMediaTask.EmbySide.Contains(i.Kind) && i.Kind != Kinds.DuplicateEpisode).ToList();
             var note = Checker.AgainNote(found.Select(i => i.Kind), cfg.DecodeTests, DateTime.Now);
@@ -889,6 +939,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                         i.Again = $"Not renamed {DateTime.Now:d MMM HH:mm}: {r.Value}.";
             if (done.Renamed.Count == 0) { done.Record(state); return results; }
 
+            RenameList.Add(done.Renamed);
             var moved = new YearFixer.Renamed { Paths = new Dictionary<string, string>(done.Renamed, StringComparer.OrdinalIgnoreCase) };
             YearFixer.Remap(state, moved, Kinds.EpisodeRenumbered, Kinds.EpisodeMismatch, Kinds.DuplicateEpisode);
             done.Record(state);
@@ -913,6 +964,13 @@ namespace Emby.MediaHealth.ScheduledTasks
             var year = named.ProductionYear;
             YearFixer.Renamed done;
             string problem;
+            var own = CheckMediaTask.OwnFolder(item);
+            var libraries = LibraryFolders();
+            if (libraries.Count == 0) return "Emby couldn't say which folders the libraries use, so nothing was renamed";
+            var before = CheckMediaTask.EveryPath(_library).Where(p => BackupPaths.IsInside(p, own)).ToList();
+            if (item is Episode ? before.Any(p => _library.FindByPath(p, false) is Episode x && x.Series != null && x.Series.Id != named.Id)
+                : before.Any(p => _library.FindByPath(p, false) is BaseItem x && x.Id != item.Id && !string.Equals(x.Name, item.Name, StringComparison.OrdinalIgnoreCase)))
+                return "its folder holds other titles too, so it wasn't renamed. Give the film a folder of its own, or rename by hand";
             if (title)
             {
                 if (Metadata.FolderYear(path).Year == null)
@@ -922,15 +980,17 @@ namespace Emby.MediaHealth.ScheduledTasks
                 var folderYear = Metadata.FolderYear(path).Year;
                 var useYear = year > 0 ? year : folderYear;
                 if (useYear == null) return "neither Emby nor the folder has a year for it";
-                (done, problem) = YearFixer.RenameToTitle(path, named.Name, useYear.Value);
+                (done, problem) = YearFixer.RenameToTitle(path, named.Name, useYear.Value, own, libraries);
             }
             else
             {
                 if (year == null || year <= 0) return "Emby has no year for it";
-                if (Metadata.Judge(path, named.Name, year) == null) return "there is nothing left to fix: the folder's year and Emby's agree now";
-                (done, problem) = YearFixer.Rename(path, year.Value);
+                if (Metadata.Judge(path, named.Name, year, own) == null) return "there is nothing left to fix: the folder's year and Emby's agree now";
+                (done, problem) = YearFixer.Rename(path, year.Value, own, libraries);
             }
             if (done == null) return problem;
+            RenameList.Add(before.Concat(state.Backups.Select(b => b.OriginalPath)).Concat(state.Results.Keys).Where(p => p != null).Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(p => new KeyValuePair<string, string>(p, done.Map(p))));
             YearFixer.Remap(state, done);
             Plugin.Instance?.NoteRename(done);
             log.Info($"Renamed \"{done.OldFolder}\" to \"{System.IO.Path.GetFileName(done.NewFolder)}\" (Emby has {named.Name}, {year})"

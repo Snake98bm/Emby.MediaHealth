@@ -37,7 +37,7 @@ public sealed class FixReviewTests : IDisposable
 
     private async Task<string> Source(int seconds = 20)
     {
-        if (_runner == null) Assert.Skip("ffmpeg not found on PATH");
+        if (_runner == null) FfmpegTests.Missing();
         await Ffmpeg("-f", "lavfi", "-i", $"testsrc2=size=320x180:rate=24:duration={seconds}", "-f", "lavfi", "-i", $"sine=duration={seconds}",
             "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", At("source.mkv"));
         return At("source.mkv");

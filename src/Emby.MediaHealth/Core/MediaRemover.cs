@@ -27,7 +27,9 @@ namespace Emby.MediaHealth.Core
 
         private static readonly HashSet<string> Video = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            ".mkv", ".mk3d", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".mts", ".wmv", ".mpg", ".mpeg", ".vob", ".webm", ".flv", ".divx", ".ogm", ".ogv", ".iso"
+            ".mkv", ".mk3d", ".mks", ".mp4", ".m4v", ".mp4v", ".avi", ".mov", ".qt", ".ts", ".tp", ".trp", ".m2ts", ".m2t", ".mts", ".wmv", ".asf", ".mpg", ".mpeg", ".mpe", ".m1v", ".m2v",
+            ".mpv", ".vob", ".evo", ".ifo", ".webm", ".flv", ".f4v", ".divx", ".xvid", ".ogm", ".ogv", ".ogg", ".iso", ".img", ".nrg", ".bin", ".3gp", ".3g2", ".rm", ".rmvb", ".wtv", ".dvr-ms", ".dvr",
+            ".mxf", ".dv", ".nsv", ".nuv", ".rec", ".swf", ".svq3", ".vp6", ".viv", ".fli", ".flc", ".y4m", ".h264", ".264", ".265", ".hevc", ".avc", ".mvc", ".strm", ".disc"
         };
 
         /// <summary>
@@ -39,21 +41,24 @@ namespace Emby.MediaHealth.Core
         /// <param name="isEpisode">Whether Emby has the file as an episode: its folder is a season's, never removed.</param>
         /// <returns>Each path with null when deleted, else why not.</returns>
         public static Dictionary<string, string> Remove(IList<string> ticked, HealthState state, BackupMode mode, string backupFolder,
-            Func<string, bool> isLibraryFolder, ILogger log, IDictionary<string, string> prepared = null, Func<string, bool> isEpisode = null)
+            Func<string, bool> isLibraryFolder, ILogger log, IDictionary<string, string> prepared = null, Func<string, bool> isEpisode = null,
+            ICollection<string> @unchecked = null)
         {
             var results = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var all = new HashSet<string>(ticked ?? new string[0], StringComparer.OrdinalIgnoreCase);
             foreach (var path in all.ToList())
             {
-                try { results[path] = One(path, all, state, mode, backupFolder, isLibraryFolder, log, prepared, isEpisode); }
+                try { results[path] = One(path, all, state, mode, backupFolder, isLibraryFolder, log, prepared, isEpisode, @unchecked); }
                 catch (Exception ex) { results[path] = ex.Message; }
             }
             return results;
         }
 
         /// <summary>Why this file may not be deleted, or null.</summary>
-        public static string WhyNot(string path, ICollection<string> ticked, HealthState state)
+        /// <param name="unchecked">Gets the other copies that have to be read first.</param>
+        public static string WhyNot(string path, ICollection<string> ticked, HealthState state, ICollection<string> @unchecked = null)
         {
+            if (Discs.Is(path)) return "it is a disc image or part of a disc, which MediaHealth doesn't check";
             if (!state.Results.TryGetValue(path, out var r)) return "it is no longer on the list";
             var twice = r.Issues.FirstOrDefault(i => i.Kind == Kinds.DuplicateEpisode);
             if (!r.Issues.Any(i => DamageKinds.Contains(i.Kind)))
@@ -63,19 +68,32 @@ namespace Emby.MediaHealth.Core
                 if (alive.Count == 0) return "its other copy is missing or empty, so this one stays";
                 var good = alive.Where(o => !ListedDamaged(state, o)).ToList();
                 if (good.Count == 0) return "its other copy is on the damaged list, so this one stays. Delete or replace the damaged one";
-                if (good.All(o => ticked.Contains(o, StringComparer.OrdinalIgnoreCase))) return "every copy of this episode is ticked: tick only the one to delete";
+                const string all = "every copy of this episode is ticked: tick only the one to delete";
+                if (good.All(o => ticked.Contains(o, StringComparer.OrdinalIgnoreCase))) return all;
+                // A copy that was never read, or was replaced since, may be a damaged download.
+                var read = good.Where(o => Read(state, o)).ToList();
+                if (read.Count == 0)
+                {
+                    foreach (var o in good) @unchecked?.Add(o);
+                    return "its other copy has not been checked yet, so this one stays for now. The other copy is checked now; delete this one after that";
+                }
+                good = read;
+                if (good.All(o => ticked.Contains(o, StringComparer.OrdinalIgnoreCase))) return all;
             }
             return File.Exists(path) ? null : "it is no longer there";
         }
+
+        private static bool Read(HealthState state, string path) =>
+            state.Results.TryGetValue(path, out var r) && r.Stamp != null && r.Stamp.Matches(FileStamp.OrNull(path));
 
         /// <summary>Whether a file has a finding that says it is damaged, not marked as fine.</summary>
         public static bool ListedDamaged(HealthState state, string path) =>
             state.Results.TryGetValue(path, out var r) && r.Issues.Any(i => DamageKinds.Contains(i.Kind) && !state.IsIgnored(path, i.Kind));
 
         private static string One(string path, HashSet<string> ticked, HealthState state, BackupMode mode, string backupFolder,
-            Func<string, bool> isLibraryFolder, ILogger log, IDictionary<string, string> prepared, Func<string, bool> isEpisode)
+            Func<string, bool> isLibraryFolder, ILogger log, IDictionary<string, string> prepared, Func<string, bool> isEpisode, ICollection<string> @unchecked)
         {
-            var no = WhyNot(path, ticked, state);
+            var no = WhyNot(path, ticked, state, @unchecked);
             if (no != null) return no;
             var damage = state.Results[path].Issues.Where(i => DamageKinds.Contains(i.Kind)).ToList();
             string copy = null;
