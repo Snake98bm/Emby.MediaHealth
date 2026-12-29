@@ -96,6 +96,25 @@ public sealed class PluginTests : IDisposable
     }
 
     [Fact]
+    public void A_check_cut_off_by_any_restart_is_on_record_until_it_ends_or_is_stopped()
+    {
+        Assert.Null(_plugin.CheckMark.CutOff());
+        _plugin.CheckMark.Set(false);
+        // Emby went down in the middle: the next start finds the mark, whoever restarted it.
+        Assert.False(Start().CheckMark.CutOff());
+        _plugin.CheckMark.Set(true);
+        Assert.True(Start().CheckMark.CutOff());
+        _plugin.CheckMark.Clear();
+        Assert.Null(Start().CheckMark.CutOff());
+        _plugin.CheckMark.Clear();
+
+        // It stays only when the run was cancelled and nobody pressed Stop on the page.
+        Assert.True(CheckMarker.KeepAfter(cancelled: true, stopAsked: false));
+        Assert.False(CheckMarker.KeepAfter(cancelled: true, stopAsked: true));
+        Assert.False(CheckMarker.KeepAfter(cancelled: false, stopAsked: false));
+    }
+
+    [Fact]
     public void Run_logs_are_kept_out_of_Embys_log_folder()
     {
         Assert.StartsWith(_dir, _plugin.LogDirectory);

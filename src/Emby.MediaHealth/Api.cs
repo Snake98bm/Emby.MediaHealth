@@ -553,6 +553,7 @@ namespace Emby.MediaHealth
             if (running.Count == 0) return Build(false, "Nothing is running.");
             // What waits in the fix and re-check queues is dropped with it: tick those again.
             Plugin.StopAsked = true;
+            CheckMediaTask.StopAsked = true;
             Plugin.DropQueued();
             foreach (var worker in running) _tasks.Cancel(worker);
             return Build(false, $"Stopping at {DateTime.Now:HH:mm}: the file being read is left as it is, and what was checked so far is kept.");

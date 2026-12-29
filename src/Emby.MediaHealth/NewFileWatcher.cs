@@ -77,21 +77,31 @@ namespace Emby.MediaHealth
 
         private Timer _resumeQueues;
 
-        // An update's restart cut a running check off: it is started again two minutes after Emby is back.
+        // A restart of Emby cut a running check off (its own update, another plugin's, a reboot, a crash): it is
+        // started again two minutes after Emby is back, and carries on with the files that are left.
         private void ResumeAfterUpdate()
         {
             try
             {
-                var store = Plugin.Instance?.UpdateStore;
+                var plugin = Plugin.Instance;
+                var store = plugin?.UpdateStore;
                 var state = store?.Load();
-                if (state == null || !state.ResumeCheck) return;
-                state.ResumeCheck = false;
-                store.Save(state);
+                var cutOff = plugin?.CheckMark.CutOff();
+                // (ResumeCheck: what a version before 0.6.7 wrote when its own update restarted Emby.)
+                var asked = state != null && state.ResumeCheck;
+                if (asked)
+                {
+                    state.ResumeCheck = false;
+                    store.Save(state);
+                }
+                if (!asked && cutOff == null) return;
+                var newOnly = cutOff == true;
                 _resume = new Timer(_ =>
                 {
                     try
                     {
-                        _log.Info("MediaHealth: starting the check again after the update's restart");
+                        _log.Info("MediaHealth: a check was running when Emby stopped; starting it again. What it had checked is kept");
+                        if (newOnly) plugin.AskNewFilesOnly();
                         _tasks.QueueScheduledTask<CheckMediaTask>();
                     }
                     catch (Exception ex) { _log.Warn("MediaHealth: could not start the check again: " + ex.Message); }
