@@ -113,7 +113,7 @@ public sealed class ReviewFixTests : IDisposable
     public void Year_fix_for_a_show_renames_the_show_folder_and_keeps_episode_names()
     {
         var episode = Movie(Path.Combine("Show (1999)", "Season 01"), "Show S01E01.mkv");
-        var (done, problem) = YearFixer.Rename(episode, 2001);
+        var (done, problem) = YearFixer.Rename(episode, 2001, Path.Combine(_dir, "Show (1999)"));
         Assert.Null(problem);
         var now = Path.Combine(_dir, "Show (2001)", "Season 01", "Show S01E01.mkv");
         Assert.True(File.Exists(now));

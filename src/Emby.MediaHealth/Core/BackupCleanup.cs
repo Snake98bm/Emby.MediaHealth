@@ -112,6 +112,8 @@ namespace Emby.MediaHealth.Core
             CancellationToken cancel = default(CancellationToken))
         {
             var known = new HashSet<string>(listed.Where(p => !string.IsNullOrEmpty(p)), StringComparer.OrdinalIgnoreCase);
+            // A listed backup that isn't at its place may have moved with its folder: one of that name is never offered.
+            var missing = new HashSet<string>(known.Where(p => { try { return !File.Exists(p); } catch (Exception) { return true; } }).Select(Path.GetFileName), StringComparer.OrdinalIgnoreCase);
             var found = new List<Orphan>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             unreadable = 0;
@@ -156,11 +158,37 @@ namespace Emby.MediaHealth.Core
                     }
                     catch (Exception) { }
                     var subtitle = IsSubtitle(original);
-                    found.Add(new Orphan { Path = file, OriginalPath = original, Bytes = bytes, CanDelete = subtitle || originalBytes > 0 });
+                    found.Add(new Orphan { Path = file, OriginalPath = original, Bytes = bytes, CanDelete = (subtitle || originalBytes > 0) && !missing.Contains(Path.GetFileName(file)) });
                 }
             }
             return found.OrderBy(o => o.Path, StringComparer.OrdinalIgnoreCase).ToList();
         }
+
+        /// <summary>Half-made copies in MediaHealth's part of the backup folder, left by a stop in the middle of a copy.</summary>
+        public static List<Orphan> FindParts(string backupFolder)
+        {
+            var found = new List<Orphan>();
+            if (string.IsNullOrWhiteSpace(backupFolder)) return found;
+            var todo = new Stack<string>();
+            todo.Push(Path.Combine(backupFolder.Trim(), BackupPaths.PluginFolder));
+            while (todo.Count > 0)
+            {
+                var dir = todo.Pop();
+                try
+                {
+                    if (!Directory.Exists(dir)) continue;
+                    foreach (var sub in Directory.GetDirectories(dir))
+                        if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) == 0) todo.Push(sub);
+                    foreach (var file in Directory.GetFiles(dir, "*" + BackupManager.PartSuffix))
+                        if (IsPart(file) && !BackupManager.PartInUse(file))
+                            found.Add(new Orphan { Path = file, OriginalPath = file.Substring(0, file.Length - BackupManager.PartSuffix.Length), Bytes = new FileInfo(file).Length, CanDelete = true });
+                }
+                catch (Exception) { }
+            }
+            return found.OrderBy(o => o.Path, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        internal static bool IsPart(string path) => path != null && path.EndsWith(BackupManager.PartSuffix, StringComparison.OrdinalIgnoreCase);
 
         public static string Size(long bytes)
         {

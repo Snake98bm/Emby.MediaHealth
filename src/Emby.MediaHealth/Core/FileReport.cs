@@ -43,7 +43,7 @@ namespace Emby.MediaHealth.Core
             b.AppendLine(i.Path);
             b.AppendLine(i.File);
             Section(b, "What Emby has", i.Emby, "Emby has no item for this path.");
-            Section(b, "What MediaHealth has on record", i.Record, "Not checked yet.");
+            Section(b, "What MediaHealth has on record", scrub ? i.Record.Select(l => l.StartsWith("Finding ", StringComparison.Ordinal) ? ScrubFinding(l) : l).ToList() : i.Record, "Not checked yet.");
             Section(b, "Settings", i.Settings, null);
             b.AppendLine(); b.AppendLine("== ffprobe ==");
             b.AppendLine(string.IsNullOrWhiteSpace(i.Ffprobe) ? "(no answer)" : (scrub ? WithoutTags(i.Ffprobe) : i.Ffprobe).Trim());
@@ -60,7 +60,28 @@ namespace Emby.MediaHealth.Core
         }
 
         private static readonly Regex Unc = new Regex(@"\\\\[^\\/\s""]+", RegexOptions.Compiled);
-        private static readonly Regex Ip = new Regex(@"\b\d{1,3}(\.\d{1,3}){3}\b", RegexOptions.Compiled);
+        // Not a version number ("Emby 4.9.1.90").
+        private static readonly Regex Ip = new Regex(@"(?<![\w.])(?<!\b(?:Emby|MediaHealth|Version|Windows|Linux|ffmpeg|v)[ :]{1,2})\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        // In a finding's text: a full path up to its file type, and a quoted name (another file, a folder, a title).
+        private static readonly Regex AnyPath = new Regex(@"(?<![\w:<])(?:[A-Za-z]:[\\/]|\\\\|/(?=[^/\s""]))[^""\r\n]*?(?:(\.[A-Za-z0-9]{2,5})(?=[\s,;:)""]|$)|(?=[""\r\n]|$))", RegexOptions.Compiled);
+        private static readonly Regex Quoted = new Regex(@"""([^""\r\n]+)""", RegexOptions.Compiled);
+        private static readonly Regex FileType = new Regex(@"\.[A-Za-z0-9]{2,5}$", RegexOptions.Compiled);
+
+        /// <summary>A finding's own text names other files, folders and titles than the reported file's.</summary>
+        internal static string ScrubFinding(string line)
+        {
+            // What ffprobe or ffmpeg said is quoted too, and is what the report is for.
+            var said = line.IndexOf("ffprobe can't read it: \"", StringComparison.Ordinal);
+            if (said < 0)
+                line = Quoted.Replace(line, m =>
+                {
+                    var type = FileType.Match(m.Groups[1].Value).Value;
+                    return "\"" + Keep(m.Groups[1].Value, type.Length > 0 ? "other file" : "name") + type + "\"";
+                });
+            return AnyPath.Replace(line, m => "(path)" + m.Groups[1].Value);
+        }
+
         private static readonly Regex UserFolder = new Regex(@"(?i)([\\/](?:Users|home)[\\/])[^\\/\s""]+", RegexOptions.Compiled);
         private static readonly Regex ProviderId = new Regex(@"\btt\d{5,}\b", RegexOptions.Compiled);
 
@@ -73,18 +94,22 @@ namespace Emby.MediaHealth.Core
         {
             var swaps = new List<KeyValuePair<string, string>>();
             var parts = (path ?? "").Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+            // A folder's name only as a whole part of a path or a quoted name: a folder called "media" is also in "MediaHealth".
+            const string from = @"(?<=^|[\\/""])", to = @"(?=$|[\\/""\r\n])", word = @"(?<!\w)", wordEnd = @"(?!\w)";
             for (var n = 0; n < parts.Length; n++)
             {
                 var last = n == parts.Length - 1;
                 var part = last ? Path.GetFileNameWithoutExtension(parts[n]) : parts[n];
                 if (part.Length < 2 || (part.Length == 2 && part[1] == ':')) continue;
-                swaps.Add(new KeyValuePair<string, string>(part, Keep(part, last ? "file" : "folder" + (n + 1))));
+                var standIn = Keep(part, last ? "file" : "folder" + (n + 1));
+                // The file's own name, and a folder's name of two words or more, are told from any other text.
+                swaps.Add(last || part.IndexOf(' ') > 0 ? new KeyValuePair<string, string>(word + Regex.Escape(part) + wordEnd, standIn) : new KeyValuePair<string, string>(from + Regex.Escape(part) + to, standIn));
             }
             foreach (var name in (names ?? new string[0]).Where(n => !string.IsNullOrWhiteSpace(n) && n.Trim().Length >= 2))
-                swaps.Add(new KeyValuePair<string, string>(name.Trim(), "title"));
+                swaps.Add(new KeyValuePair<string, string>(word + Regex.Escape(name.Trim()) + wordEnd, "title"));
             // Longest first, so a folder named like the file doesn't leave half a name behind.
             foreach (var swap in swaps.OrderByDescending(s => s.Key.Length))
-                text = Regex.Replace(text, Regex.Escape(swap.Key), swap.Value.Replace("$", "$$"), RegexOptions.IgnoreCase);
+                text = Regex.Replace(text, swap.Key, swap.Value.Replace("$", "$$"), RegexOptions.IgnoreCase | RegexOptions.Multiline);
             text = Unc.Replace(text, @"\\server");
             text = Ip.Replace(text, "x.x.x.x");
             text = UserFolder.Replace(text, "$1user");

@@ -74,8 +74,12 @@ namespace Emby.MediaHealth.Core
             if (after == null) return "ffprobe can't read the trimmed copy";
             var tracks = TrackCopy.Compare(before, after, FfmpegArgs.MuxerFor(original));
             if (tracks != null) return tracks;
-            // The whole picture must still be there, and nothing much after it.
-            if (after.Duration < keep - 1 || after.Duration > keep + 2)
+            // The whole picture must still be there, and nothing much after it. Measured on the picture and the sound
+            // themselves: a subtitle that stays on screen past the cut makes the file's listed length longer.
+            var end = await _checker.PlayEnd(temp, after, keep, timeout, ct).ConfigureAwait(false);
+            if (end != null && (end.Value < keep - 1 || end.Value > keep + 2))
+                return string.Format(CultureInfo.InvariantCulture, "its length is {0:F1}s, not the picture's {1:F1}s", end.Value, keep);
+            if (end == null && (after.Duration < keep - 1 || after.Duration > keep + 2))
                 return string.Format(CultureInfo.InvariantCulture, "its length is {0:F1}s, not the picture's {1:F1}s", after.Duration, keep);
             var pictureEnd = await _checker.VideoEnd(temp, after, timeout, ct).ConfigureAwait(false);
             // The quick look jumps to the end of the copy, and on some files that comes back short or empty although

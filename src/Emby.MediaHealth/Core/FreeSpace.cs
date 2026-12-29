@@ -65,9 +65,12 @@ namespace Emby.MediaHealth.Core
         /// <param name="copiesBackup">A backup copy is made in the backup folder (not a rename next to the video).</param>
         /// <param name="freeAtBackup">Free in the backup folder; null when unknown.</param>
         /// <param name="sameVolume">The backup folder is on the video's drive or share: one pool pays for both.</param>
-        public static string Problem(long videoBytes, long? freeAtVideo, bool copiesBackup, long? freeAtBackup, bool sameVolume)
+        /// <param name="keepFree">What must stay free after the write ("Keep this much free"); 0 for none.</param>
+        public static string Problem(long videoBytes, long? freeAtVideo, bool copiesBackup, long? freeAtBackup, bool sameVolume, long keepFree = 0)
         {
             var one = videoBytes + Margin(videoBytes);
+            var floor = keepFree > 0 ? Floor(videoBytes, one, freeAtVideo, copiesBackup, freeAtBackup, sameVolume, keepFree) : null;
+            if (floor != null) return floor;
             if (copiesBackup && sameVolume)
             {
                 var both = one + videoBytes;
@@ -83,8 +86,21 @@ namespace Emby.MediaHealth.Core
             return null;
         }
 
+        // "Keep this much free": the write would leave less than that where the video is (or, for a copied backup, in the
+        // backup folder). Every rewritten video also keeps its backup until it is old enough to delete, so a share that runs
+        // close to full fills up within a run or two; the floor stops that while there is still room for everything else.
+        private static string Floor(long videoBytes, long one, long? freeAtVideo, bool copiesBackup, long? freeAtBackup, bool sameVolume, long keepFree)
+        {
+            var atVideo = copiesBackup && sameVolume ? one + videoBytes : one;
+            if (freeAtVideo.HasValue && freeAtVideo.Value - atVideo < keepFree)
+                return $"it would leave less than the {Size(keepFree)} kept free where the video is ({Size(freeAtVideo.Value)} free, the change needs about {Size(atVideo)})";
+            if (copiesBackup && !sameVolume && freeAtBackup.HasValue && freeAtBackup.Value - one < keepFree)
+                return $"it would leave less than the {Size(keepFree)} kept free in the backup folder ({Size(freeAtBackup.Value)} free, the backup needs about {Size(one)})";
+            return null;
+        }
+
         /// <summary>The check for one video with the real disks.</summary>
-        public static string ProblemFor(string videoPath, BackupMode mode, string backupFolder, bool keepsOlderBackup)
+        public static string ProblemFor(string videoPath, BackupMode mode, string backupFolder, bool keepsOlderBackup, long keepFree = 0)
         {
             long bytes;
             try { bytes = new FileInfo(videoPath).Length; } catch (Exception) { return null; }
@@ -98,7 +114,7 @@ namespace Emby.MediaHealth.Core
                 var a = VolumeOf(videoFolder);
                 same = a != null && string.Equals(a, VolumeOf(backupFolder), StringComparison.Ordinal);
             }
-            return Problem(bytes, Available(videoFolder), copies, freeAtBackup, same);
+            return Problem(bytes, Available(videoFolder), copies, freeAtBackup, same, keepFree);
         }
 
         internal static string Size(long bytes) =>

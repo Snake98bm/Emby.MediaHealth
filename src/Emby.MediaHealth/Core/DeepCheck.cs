@@ -34,14 +34,18 @@ namespace Emby.MediaHealth.Core
         public static bool IsDeepKind(string kind) => kind == Kinds.DeepErrors || kind == Kinds.PictureEndsEarly || kind == Kinds.DeepTimeout;
 
         /// <param name="from">Seconds into the file to carry on from (after a pause for playback); 0 for the start.</param>
-        public static List<string> Args(string path, int level, double from, IList<string> readCap)
+        /// <param name="sound">With the full decode: the sound too (off when ffmpeg has no decoder for a track).</param>
+        /// <param name="allPictures">Every picture also at the keyframes level, for a decoder that can't skip (Theora).</param>
+        /// <param name="seconds">Only this much of the film; 0 for all of it.</param>
+        public static List<string> Args(string path, int level, double from, IList<string> readCap, bool sound = true, bool allPictures = false, double seconds = 0)
         {
             var args = new List<string> { "-nostdin", "-hide_banner", "-loglevel", "error" };
-            if (level < 2) { args.Add("-skip_frame"); args.Add("nokey"); }
+            if (level < 2 && !allPictures) { args.Add("-skip_frame"); args.Add("nokey"); }
             if (from >= 1) { args.Add("-ss"); args.Add(from.ToString("0.00", CultureInfo.InvariantCulture)); }
             if (readCap != null) args.AddRange(readCap);
+            if (seconds > 0) { args.Add("-t"); args.Add(seconds.ToString("0.00", CultureInfo.InvariantCulture)); }
             args.AddRange(new[] { "-i", path, "-map", "0:V:0" });
-            if (level >= 2) { args.Add("-map"); args.Add("0:a?"); }
+            if (level >= 2 && sound) { args.Add("-map"); args.Add("0:a?"); }
             args.AddRange(new[] { "-sn", "-dn", "-f", "null", "-progress", "pipe:1", "-" });
             return args;
         }
@@ -53,14 +57,15 @@ namespace Emby.MediaHealth.Core
             @"aist#[^\]]*\] Error submitting packet to decoder|" + ErrorText.LeftOutMark,
             RegexOptions.Compiled);
 
-        // What a decoder says right after a jump into the middle of a film: only ignored on a part that began with a jump.
+        // What a decoder says where it starts in the middle of a group of pictures: after a jump into the film, and at the
+        // head of a TV recording, which begins wherever the broadcast was. The same lines further on mean lost pictures.
         private static readonly Regex AfterSeek = new Regex(
-            @"co located POCs|reference picture|non-existing PPS|no frame!|missing picture|Could not find ref|mmco: unref",
+            @"co located POCs|reference picture|non-existing PPS|no frame!|missing picture|Could not find ref|mmco: unref|decode_slice_header|Invalid frame dimensions 0x0",
             RegexOptions.Compiled);
 
         // What ffmpeg says when the read itself stops: the share dropped out, or the file really ends there.
         private static readonly Regex ReadBroke = new Regex(
-            @"partial file|Input/output error|I/O error|Error during demuxing|stream ends prematurely|Connection (?:reset|timed out)|Network is unreachable",
+            @"partial file|\] Read error|Error retrieving a packet from demuxer|Input/output error|I/O error|Error during demuxing|stream ends prematurely|Connection (?:reset|timed out)|Network is unreachable",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         /// <summary>
@@ -69,6 +74,17 @@ namespace Emby.MediaHealth.Core
         /// of a whole file), so the check reads on from there before it believes it.
         /// </summary>
         public static bool ReadBrokeOff(string line) => !string.IsNullOrEmpty(line) && ReadBroke.IsMatch(line);
+
+        /// <summary>A line that is normal where decoding starts in the middle of a group of pictures (see <see cref="Checker.Deep"/>).</summary>
+        public static bool IsStartLine(string line) => !string.IsNullOrWhiteSpace(line) && !Noise.IsMatch(line) && AfterSeek.IsMatch(line);
+
+        /// <summary>How much of the film after a start or a jump may give such lines.</summary>
+        public const int StartSeconds = 15;
+
+        private static readonly Regex Address = new Regex(@"0x[0-9a-f]+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        /// <summary>A line without the memory addresses that differ from run to run.</summary>
+        public static string Plain(string line) => Address.Replace((line ?? "").Trim(), "0x");
 
         public static bool IsError(string line, bool afterSeek)
         {
@@ -122,6 +138,9 @@ namespace Emby.MediaHealth.Core
             public double LimitMinutes;
         }
 
+        /// <summary>Whether the picture stops so long before the sound that it is worth a line.</summary>
+        internal static bool EndsEarly(double pictureEnd, double soundEnd) => soundEnd - pictureEnd > Math.Max(60, soundEnd * 0.02);
+
         /// <param name="soundEnd">Where the sound ends, when the file says; null when it doesn't.</param>
         /// <param name="tailListed">The file already has a "sound runs on after the picture" finding: not said twice.</param>
         public static List<Issue> Judge(Outcome o, long size, double duration, double? soundEnd, bool tailListed)
@@ -152,8 +171,7 @@ namespace Emby.MediaHealth.Core
             // test: picture to 25:30, sound to 51:00, the file listing its picture as full length).
             if (!o.TimedOut && !tailListed && o.Frames > 0 && soundEnd.HasValue)
             {
-                var missing = soundEnd.Value - o.PictureEnd;
-                if (missing > Math.Max(60, soundEnd.Value * 0.02))
+                if (EndsEarly(o.PictureEnd, soundEnd.Value))
                     issues.Add(new Issue(Kinds.PictureEndsEarly,
                         $"deep check ({mode}): the last picture is at {AudioTail.Clock(o.PictureEnd)}, but the sound runs to {AudioTail.Clock(soundEnd.Value)}"));
             }

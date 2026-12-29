@@ -34,6 +34,12 @@ namespace Emby.MediaHealth.Core
 
         public int Count(string type) => streams?.Count(s => s.codec_type == type) ?? 0;
 
+        /// <summary>
+        /// A Matroska file whose clock starts late (a part cut out of a film with its times kept). Matroska counts its
+        /// lengths from zero, not from the first picture, so start plus length lies past the end.
+        /// </summary>
+        public bool LateStart => format != null && format.IsMatroska && Start >= 1;
+
         /// <summary>The file's first timestamp (usually 0).</summary>
         public double Start => double.TryParse(format?.start_time, NumberStyles.Float, CultureInfo.InvariantCulture, out var s) ? s : 0;
     }
@@ -43,6 +49,11 @@ namespace Emby.MediaHealth.Core
         public string duration { get; set; }
         public string start_time { get; set; }
         public string format_name { get; set; }
+
+        /// <summary>A transport or program stream (.ts, .m2ts, .mpg): no index, its lengths are worked out from the first and last clock time.</summary>
+        public bool IsStream => (format_name ?? "").Split(',').Any(n => n == "mpegts" || n == "mpeg");
+
+        public bool IsMatroska => (format_name ?? "").IndexOf("matroska", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
     public class ProbeStream
@@ -249,13 +260,17 @@ namespace Emby.MediaHealth.Core
             return r == null ? null : Aspect.FromTraceHeaders(r.StdErr);
         }
 
-        public async Task<FileResult> Check(string path, CheckOptions options, ReadLimiter limiter, CancellationToken ct)
+        /// <param name="known">Its contents were just read, or needn't be: the checksum and the damage found then are taken from this record.</param>
+        /// <exception cref="UnreachableException">The file or its share went away while it was being checked: nothing is known about it.</exception>
+        public async Task<FileResult> Check(string path, CheckOptions options, ReadLimiter limiter, CancellationToken ct, FileResult known = null)
         {
             var result = new FileResult { CheckedUtc = DateTime.UtcNow };
             void Add(Issue i) { if (i != null) result.Issues.Add(i); }
 
             if (!File.Exists(path))
             {
+                // A disc's folder (VIDEO_TS, BDMV) is there, but is no file to check.
+                if (Directory.Exists(path)) { result.IsFolder = true; return result; }
                 if (!Storage.MayBeOffline(path)) Add(new Issue(Kinds.Missing, "the file isn't there"));
                 return result;
             }
@@ -268,6 +283,7 @@ namespace Emby.MediaHealth.Core
             }
 
             var (probe, probeTimedOut, probeError) = await ProbeWhy(path, options.ToolTimeout, ct).ConfigureAwait(false);
+            if (probe == null && !probeTimedOut) MustReach(path, probeError);
             if (probe == null)
                 Add(probeTimedOut
                     ? new Issue(Kinds.TestTimeout, "ffprobe took longer than " + AudioTail.Span(options.ToolTimeout.TotalSeconds) + " to open it; the disk may have been busy")
@@ -283,10 +299,27 @@ namespace Emby.MediaHealth.Core
                 var container = Ratio.Parse(video.sample_aspect_ratio);
                 var inside = await BitstreamSar(path, video.codec_name, options.ToolTimeout, ct).ConfigureAwait(false);
                 foreach (var i in Aspect.Judge(container, inside, video.width, video.height)) Add(i);
-                foreach (var i in Metadata.Size(size, duration, true, path)) Add(i);
+                foreach (var i in Metadata.Size(size, duration, true, path))
+                {
+                    if (i.Kind == Kinds.LowBitrate && probe.format.IsStream)
+                    {
+                        // A recording whose clock jumps part-way is listed as many hours long: its real length is
+                        // counted before it is called poor.
+                        var played = await PlayedLength(path, "0:V:0", options.ToolTimeout, ct).ConfigureAwait(false);
+                        if (played == null) continue;
+                        Add(Metadata.Size(size, played.Value, true, path).FirstOrDefault(x => x.Kind == Kinds.LowBitrate));
+                        continue;
+                    }
+                    Add(i);
+                }
             }
 
-            if (options.FullRead)
+            if (known != null)
+            {
+                result.Hash = known.Hash;
+                foreach (var i in known.Issues.Where(i => i.Kind == Kinds.Zeroed || i.Kind == Kinds.ContentsChanged || i.Kind == Kinds.CopyDiffers)) Add(i);
+            }
+            else if (options.FullRead)
             {
                 using (var s = OpenSequential(path))
                 {
@@ -323,19 +356,66 @@ namespace Emby.MediaHealth.Core
                     result.Issues.RemoveAll(i => i.Kind == Kinds.DarOdd);
                     Add(new Issue(Kinds.Looks3D, Stereo3D.Describe(layout, frames, Stereo3D.At.Length, video.width, video.height)));
                 }
-                Add(await StartTest(path, video, probe.Start, duration, options.ToolTimeout, ct).ConfigureAwait(false));
+                // Without the first sound track when ffmpeg has no decoder for it: it refuses to start at all then.
+                var sound = true;
+                async Task<Issue> Test(double at, int seconds, bool atEnd)
+                {
+                    var (issue, refused) = await DecodeTest(path, at, seconds, atEnd, sound, options.ToolTimeout, ct).ConfigureAwait(false);
+                    if (!refused || !sound) return issue;
+                    sound = false;
+                    var track = probe.streams.First(s => s.codec_type == "audio");
+                    Add(new Issue(Kinds.SoundUntested, $"the first sound track ({(!string.IsNullOrEmpty(track.codec_name) ? track.codec_name : string.IsNullOrEmpty(track.codec_tag_string) || track.codec_tag_string[0] == '[' ? "format unknown" : track.codec_tag_string)}) can't be decoded by this server's ffmpeg; the picture was tested without it"));
+                    return (await DecodeTest(path, at, seconds, atEnd, false, options.ToolTimeout, ct).ConfigureAwait(false)).Issue;
+                }
+                Add(await StartTest(video, probe.Start, duration, Test).ConfigureAwait(false));
                 var videoEnd = (tail?.VideoEnd ?? await PictureEnd(path, probe, options.ToolTimeout, ct).ConfigureAwait(false)) - probe.Start;
-                if (videoEnd > 60) Add(await DecodeTest(path, videoEnd - 20, 6, true, options.ToolTimeout, ct).ConfigureAwait(false));
+                if (videoEnd > 60)
+                {
+                    var end = await Test(videoEnd - 20, 6, true).ConfigureAwait(false);
+                    // No picture and no error: a stream file has no index, so decoding starts at the next full picture,
+                    // which can lie past those 6 seconds. Once more over all of the end.
+                    if (end != null && end.Kind == Kinds.TruncatedEnd) end = await Test(videoEnd - 30, 40, true).ConfigureAwait(false);
+                    Add(end);
+                }
             }
 
-            if (options.DeepLevel > 0)
+            if (known != null && !DeepCheck.Wanted(DeepCheck.Name(options.DeepLevel), known.Deep))
+            {
+                result.Deep = known.Deep;
+                foreach (var i in known.Issues.Where(i => DeepCheck.IsDeepKind(i.Kind))) Add(i);
+            }
+            else if (options.DeepLevel > 0 && !probeTimedOut)
             {
                 if (video != null)
                     foreach (var i in await Deep(path, probe, size, tail != null, options, ct).ConfigureAwait(false)) Add(i);
                 // Also for a file with no picture to decode: it has had its turn, and isn't taken up again every run.
                 result.Deep = DeepCheck.Name(options.DeepLevel);
             }
+            // Still being copied into the library, or replaced meanwhile: what was found was half a file.
+            var now = FileStamp.OrNull(path);
+            result.Changed = now == null || !now.Matches(result.Stamp);
             return result;
+        }
+
+        /// <summary>Throws when the tool's own words, or a look at the file now, say that it can't be opened: not a finding.</summary>
+        private static void MustReach(string path, string said)
+        {
+            if (Storage.CanRead(path) && !Decode.CouldNotOpen(said)) return;
+            var why = (said ?? "").Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0 && Decode.CouldNotOpen(l));
+            throw new UnreachableException("it couldn't be opened or read just now (drive or share offline?)" + (why == null ? "" : ": " + (why.Length > 160 ? why.Substring(0, 160) : why)));
+        }
+
+        /// <summary>
+        /// How long a track really plays, by running through it without decoding: ffmpeg closes the jumps in a recording's
+        /// clock, which the file's listed length counts in. Reads the whole file. Null when it can't be told.
+        /// </summary>
+        private async Task<double?> PlayedLength(string path, string map, TimeSpan timeout, CancellationToken ct)
+        {
+            var args = new List<string> { "-nostdin", "-hide_banner", "-loglevel", "error", "-i", path, "-map", map, "-c", "copy", "-f", "null", "-progress", "pipe:1", "-" };
+            var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(args, t), TailTrimmer.LongRead(timeout), ct).ConfigureAwait(false);
+            if (r == null || !r.Success) return null;
+            var ends = (r.StdOut ?? "").Split('\n').Select(l => DeepCheck.ProgressSeconds(l.Trim())).Where(t => t.HasValue && t.Value > 0).Select(t => t.Value).ToList();
+            return ends.Count == 0 ? (double?)null : ends.Max();
         }
 
         /// <summary>
@@ -345,10 +425,13 @@ namespace Emby.MediaHealth.Core
         public async Task<List<Issue>> DeepOnly(string path, bool tailListed, CheckOptions options, CancellationToken ct)
         {
             if (!File.Exists(path)) return null;
+            var before = FileStamp.OrNull(path);
             var (probe, _) = await ProbeOrTimeout(path, options.ToolTimeout, ct).ConfigureAwait(false);
             if (probe == null) return null;
             if (probe.MainVideo == null) return new List<Issue>();
-            return await Deep(path, probe, new FileInfo(path).Length, tailListed, options, ct).ConfigureAwait(false);
+            var found = await Deep(path, probe, new FileInfo(path).Length, tailListed, options, ct).ConfigureAwait(false);
+            // Another file, or one still being written: read again at the next run.
+            return before != null && before.Matches(FileStamp.OrNull(path)) ? found : null;
         }
 
         /// <summary>
@@ -366,6 +449,14 @@ namespace Emby.MediaHealth.Core
             double from = 0;
             long framesBefore = 0;
             var readAgain = 0;
+            double brokeAt = 0;
+            var sound = true;
+            var stream = probe.format != null && probe.format.IsStream;
+            // Theora's decoder can't skip to the full pictures.
+            var allPictures = level < 2 && probe.MainVideo?.codec_name == "theora";
+            // The last lines, without addresses: at the end of a recording they may be about a picture cut in half.
+            var lastLines = new Queue<string>();
+            var refused = false;
 
             while (true)
             {
@@ -377,12 +468,13 @@ namespace Emby.MediaHealth.Core
                 running.Start();
 
                 var part = from;
-                var afterSeek = part >= 1;
                 double partTime = 0;
                 long partFrames = 0;
                 var held = false;
                 var timedOut = false;
+                var broke = false;
                 var readBroke = new List<string>();
+                var startLines = new List<string>();
                 ProcessResult r = null;
                 using (var stop = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 using (var watchEnd = new CancellationTokenSource())
@@ -404,7 +496,7 @@ namespace Emby.MediaHealth.Core
                     try
                     {
                         var audioNoise = false;
-                        r = await _ffmpeg.RunFfmpeg(DeepCheck.Args(path, level, part, cap), stop.Token,
+                        r = await _ffmpeg.RunFfmpeg(DeepCheck.Args(path, level, part, cap, sound, allPictures), stop.Token,
                             line =>
                             {
                                 var t = DeepCheck.ProgressSeconds(line);
@@ -421,12 +513,18 @@ namespace Emby.MediaHealth.Core
                                 var wasAudioNoise = audioNoise;
                                 audioNoise = Decode.AudioStartNoise.IsMatch(line ?? "");
                                 if (wasAudioNoise && Decode.DecodeFollowUp.IsMatch((line ?? "").Trim())) return;
-                                if (!DeepCheck.IsError(line, afterSeek)) return;
+                                if (!DeepCheck.IsError(line, false)) return;
                                 lock (gate)
                                 {
+                                    // From the first line about the read on: what the decoder says after it is about
+                                    // the picture that was cut off there.
+                                    if (DeepCheck.ReadBrokeOff(line)) broke = true;
+                                    if (broke) { readBroke.Add(line.Trim()); return; }
+                                    if (DeepCheck.IsStartLine(line)) { startLines.Add(line.Trim()); return; }
                                     outcome.ErrorCount++;
                                     if (outcome.Errors.Count < 5) outcome.Errors.Add(line.Trim());
-                                    if (DeepCheck.ReadBrokeOff(line)) readBroke.Add(line.Trim());
+                                    lastLines.Enqueue(DeepCheck.Plain(line));
+                                    if (lastLines.Count > 40) lastLines.Dequeue();
                                 }
                             }).ConfigureAwait(false);
                     }
@@ -455,21 +553,56 @@ namespace Emby.MediaHealth.Core
                     lock (gate) { outcome.Errors.Clear(); outcome.ErrorCount = 0; }
                     continue;
                 }
-                // The read stopped well before the end. A share that stalled says the same as a file cut short, so
-                // it is read on from a little before that spot, twice at most. A file that really ends there stops
-                // at the same place again and is listed then.
-                if (r != null && readBroke.Count > 0 && readAgain < 2 && duration - outcome.PictureEnd > 30 && outcome.PictureEnd > part + 1)
+                if (r != null && sound && level >= 2 && Decode.NoDecoder(r.StdErr))
                 {
-                    readAgain++;
-                    lock (gate)
-                    {
-                        outcome.ErrorCount = Math.Max(0, outcome.ErrorCount - readBroke.Count);
-                        outcome.Errors.RemoveAll(e => readBroke.Contains(e));
-                    }
-                    await Task.Delay(TimeSpan.FromSeconds(options.ReadAgainWaitSeconds), ct).ConfigureAwait(false);
-                    from = Math.Max(part, outcome.PictureEnd - 10);
+                    // It refused to start for want of a decoder for one of the sound tracks: the picture alone then.
+                    sound = false;
+                    lock (gate) { outcome.Errors.Clear(); outcome.ErrorCount = 0; lastLines.Clear(); }
                     continue;
                 }
+                if (r != null && level < 2 && !allPictures && part < 1 && partFrames <= 1 && startLines.Concat(outcome.Errors).Any(e => e.IndexOf("Error submitting packet to decoder", StringComparison.Ordinal) >= 0))
+                {
+                    // This decoder doesn't work with "full pictures only".
+                    allPictures = true;
+                    lock (gate) { outcome.Errors.Clear(); outcome.ErrorCount = 0; lastLines.Clear(); outcome.PictureEnd = 0; outcome.Frames = framesBefore = 0; }
+                    continue;
+                }
+                // Lines that are normal at a start or after a jump count only when the film gives more of them than its
+                // first seconds from there do.
+                if (startLines.Count > 0)
+                {
+                    var normal = await StartLines(path, level, part, sound, allPictures, options.ToolTimeout, ct).ConfigureAwait(false);
+                    if (startLines.Count > normal)
+                        lock (gate)
+                        {
+                            outcome.ErrorCount += startLines.Count - normal;
+                            foreach (var l in startLines.Skip(normal))
+                            {
+                                if (outcome.Errors.Count < 5) outcome.Errors.Add(l);
+                                lastLines.Enqueue(DeepCheck.Plain(l));
+                            }
+                        }
+                }
+                // It couldn't be opened at all, now or when it was carried on with: the share is away.
+                refused = r != null && partFrames == 0 && r.ExitCode != 0 && (Decode.CouldNotOpen(r.StdErr) || !Storage.CanRead(path));
+                // The read stopped well before the end. A share that stalled says the same as a file cut short, so
+                // it is read on from a little before that spot, twice at most for one spot. A file that really ends there
+                // stops at the same place again and is listed then.
+                if (outcome.PictureEnd > brokeAt + 60) readAgain = 0;
+                if (r != null && readAgain < 2 && (refused || readBroke.Count > 0 && duration - outcome.PictureEnd > 30 && outcome.PictureEnd > part + 1))
+                {
+                    readAgain++;
+                    brokeAt = outcome.PictureEnd;
+                    await Task.Delay(TimeSpan.FromSeconds(options.ReadAgainWaitSeconds), ct).ConfigureAwait(false);
+                    from = refused ? part : Math.Max(part, outcome.PictureEnd - 10);
+                    continue;
+                }
+                if (r != null && readBroke.Count > 0)
+                    lock (gate)
+                    {
+                        outcome.ErrorCount += readBroke.Count;
+                        outcome.Errors.AddRange(readBroke.Take(Math.Max(0, 5 - outcome.Errors.Count)));
+                    }
                 if (r != null) { outcome.ExitCode = r.ExitCode; break; }
                 if (timedOut) { outcome.TimedOut = true; break; }
                 if (held)
@@ -481,13 +614,77 @@ namespace Emby.MediaHealth.Core
                 break;
             }
 
+            // Nothing is said about a film that couldn't be read to its end because the share went away.
+            if (refused || !outcome.TimedOut && (outcome.ErrorCount > 0 || outcome.ExitCode != 0 || outcome.Frames == 0) && !Storage.CanRead(path))
+                throw new UnreachableException("it couldn't be opened or read during the deep check (drive or share offline?)");
+
+            // A recording stops in the middle of a picture: the lines about that one are no damage.
+            if (stream && outcome.ErrorCount > 0 && outcome.ErrorCount <= lastLines.Count && !outcome.TimedOut)
+            {
+                var atEnd = await EndLines(path, level, sound, options.ToolTimeout, ct).ConfigureAwait(false);
+                if (atEnd != null && lastLines.All(atEnd.Contains)) { outcome.ErrorCount = 0; outcome.Errors.Clear(); }
+            }
+
             // Where the sound ends, when the file says so for a sound track; a file with subtitles running past the
             // film makes its overall length no guide.
             var soundEnds = probe.streams.Where(s => s.codec_type == "audio" && s.Length.HasValue).Select(s => s.Start + s.Length.Value - probe.Start).ToList();
             double? soundEnd = soundEnds.Count > 0 ? soundEnds.Max()
                 : probe.Count("audio") > 0 && probe.Count("subtitle") == 0 && duration > 0 ? duration : (double?)null;
+            if (soundEnd.HasValue && probe.LateStart)
+            {
+                var audio = probe.streams.Where(s => s.codec_type == "audio").Select(s => s.index).ToList();
+                var ends = (await PacketEnds(path, duration - 30, 0, null, options.ToolTimeout, ct).ConfigureAwait(false))?.Where(e => audio.Contains(e.Key)).Select(e => e.Value - probe.Start).ToList();
+                soundEnd = ends == null || ends.Count == 0 ? (double?)null : ends.Max();
+            }
+            // ffmpeg's place is that of the last full picture with keyframes only, and that of the sound with the full
+            // decode: where the picture really ends is asked of the file before it is called short.
+            if (soundEnd.HasValue && !tailListed && !outcome.TimedOut && outcome.Frames > 0 && (level >= 2 || DeepCheck.EndsEarly(outcome.PictureEnd, soundEnd.Value)))
+            {
+                if (stream)
+                {
+                    // The listed length of a recording counts the jumps in its clock in; what plays is measured.
+                    var picture = await PlayedLength(path, "0:V:0", options.ToolTimeout, ct).ConfigureAwait(false);
+                    var heard = picture == null ? null : await PlayedLength(path, "0:a:0", options.ToolTimeout, ct).ConfigureAwait(false);
+                    if (heard == null) soundEnd = null;
+                    else
+                    {
+                        soundEnd = heard;
+                        outcome.PictureEnd = picture.Value;
+                    }
+                }
+                else
+                {
+                    var last = await VideoEnd(path, probe, options.ToolTimeout, ct).ConfigureAwait(false) - probe.Start;
+                    if (last.HasValue && (level >= 2 || last.Value > outcome.PictureEnd)) outcome.PictureEnd = last.Value;
+                }
+            }
             return DeepCheck.Judge(outcome, size, duration, soundEnd, tailListed);
         }
+
+        /// <summary>How many "start in the middle" lines the first seconds from a spot give by themselves.</summary>
+        private async Task<int> StartLines(string path, int level, double from, bool sound, bool allPictures, TimeSpan timeout, CancellationToken ct)
+        {
+            var n = 0;
+            var args = DeepCheck.Args(path, level, from, null, sound, allPictures, DeepCheck.StartSeconds);
+            var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(args, t, null, line => { if (DeepCheck.IsStartLine(line)) Interlocked.Increment(ref n); }), timeout, ct).ConfigureAwait(false);
+            // Not measured in time: none of them is taken for damage.
+            return r == null ? int.MaxValue : n;
+        }
+
+        /// <summary>What decoding the last seconds of a file says (without addresses); null when it can't be told.</summary>
+        private async Task<HashSet<string>> EndLines(string path, int level, bool sound, TimeSpan timeout, CancellationToken ct)
+        {
+            var said = new HashSet<string>(StringComparer.Ordinal);
+            var args = DeepCheck.Args(path, 2, 0, null, level >= 2 && sound);
+            args.InsertRange(args.IndexOf("-i"), new[] { "-sseof", "-12" });
+            var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(args, t, null, line => { lock (said) said.Add(DeepCheck.Plain(line)); }), timeout, ct).ConfigureAwait(false);
+            return r == null ? null : said;
+        }
+
+        private static readonly string[] AskAgain = { Kinds.TestTimeout, Kinds.Unreadable, Kinds.NoVideo, Kinds.DecodeStart, Kinds.TruncatedEnd, Kinds.DecodeErrors };
+
+        /// <summary>Findings of the quick open and play tests, which a slow or absent share can give for a whole film.</summary>
+        public static bool TestsWanted(FileResult record) => record.Issues.Any(i => AskAgain.Contains(i.Kind));
 
         private static FileStream OpenSequential(string path) =>
             new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1024 * 1024, FileOptions.SequentialScan);
@@ -500,7 +697,9 @@ namespace Emby.MediaHealth.Core
         {
             string hash;
             using (var s = OpenSequential(path)) hash = FullPass.Read(s, limiter, ct).Hash;
-            if (string.Equals(hash, previous.Hash, StringComparison.OrdinalIgnoreCase)) return null;
+            if (string.Equals(hash, previous.Hash, StringComparison.OrdinalIgnoreCase))
+                // Whole, but listed as not opening or playing, or not tested in time: those tests are made again.
+                return TestsWanted(previous) ? await Check(path, options, limiter, ct, previous).ConfigureAwait(false) : null;
             var result = await Check(path, options, limiter, ct).ConfigureAwait(false);
             result.Issues.Insert(0, new Issue(Kinds.ContentsChanged,
                 $"checksum {hash} no longer matches {previous.Hash} from {previous.CheckedUtc.ToLocalTime():d MMM yyyy}; size and date are unchanged"));
@@ -512,16 +711,16 @@ namespace Emby.MediaHealth.Core
         /// damage the test is tried again over 30 seconds, and then a minute in: a file that plays there is listed to
         /// look at, not as "won't play".
         /// </summary>
-        private async Task<Issue> StartTest(string path, ProbeStream video, double fileStart, double duration, TimeSpan timeout, CancellationToken ct)
+        private static async Task<Issue> StartTest(ProbeStream video, double fileStart, double duration, Func<double, int, bool, Task<Issue>> test)
         {
             var from = FromFileStart(video.Start, fileStart);
-            var first = await DecodeTest(path, from, 6, false, timeout, ct).ConfigureAwait(false);
+            var first = await test(from, 6, false).ConfigureAwait(false);
             if (first == null || first.Kind != Kinds.DecodeStart) return first;
-            var longer = await DecodeTest(path, from, 30, false, timeout, ct).ConfigureAwait(false);
+            var longer = await test(from, 30, false).ConfigureAwait(false);
             if (longer == null || longer.Kind != Kinds.DecodeStart) return longer;
             if (duration > 180)
             {
-                var later = await DecodeTest(path, from + 60, 6, false, timeout, ct).ConfigureAwait(false);
+                var later = await test(from + 60, 6, false).ConfigureAwait(false);
                 if (later == null)
                     return new Issue(Kinds.DecodeErrors, "no picture in a test of the first 30 s, but it plays from 1 minute in: press play from the start to check");
             }
@@ -540,21 +739,27 @@ namespace Emby.MediaHealth.Core
         /// keyframe and then drops what it decodes: an MP4 that opens with a stray packet before its first keyframe
         /// (Aladdin, Jaws, Predator in the Dec 2026 scan) gave 0 frames in 6 seconds that way, and 140 without it.
         /// </summary>
-        public static List<string> DecodeArgs(string path, double start, int seconds)
+        public static List<string> DecodeArgs(string path, double start, int seconds, bool sound = true)
         {
             var args = new List<string> { "-nostdin", "-hide_banner", "-loglevel", "error" };
             if (start >= 1) { args.Add("-ss"); args.Add(start.ToString("0.00", CultureInfo.InvariantCulture)); }
-            args.AddRange(new[] { "-i", path, "-t", seconds.ToString(CultureInfo.InvariantCulture), "-map", "0:V:0", "-map", "0:a:0?", "-f", "null", "-progress", "pipe:1", "-" });
+            args.AddRange(new[] { "-i", path, "-t", seconds.ToString(CultureInfo.InvariantCulture), "-map", "0:V:0" });
+            if (sound) args.AddRange(new[] { "-map", "0:a:0?" });
+            args.AddRange(new[] { "-f", "null", "-progress", "pipe:1", "-" });
             return args;
         }
 
-        private async Task<Issue> DecodeTest(string path, double start, int seconds, bool atEnd, TimeSpan timeout, CancellationToken ct)
+        /// <returns>The finding, and whether ffmpeg refused to start for want of a decoder.</returns>
+        private async Task<(Issue Issue, bool Refused)> DecodeTest(string path, double start, int seconds, bool atEnd, bool sound, TimeSpan timeout, CancellationToken ct)
         {
-            var args = DecodeArgs(path, start, seconds);
+            var args = DecodeArgs(path, Math.Max(0, start), seconds, sound);
             var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(args, t), timeout, ct).ConfigureAwait(false);
             // Too slow is not damage (a 17 GB file over a busy share): it gets its own "ran out of time" finding.
-            if (r == null) return new Issue(Kinds.TestTimeout, (atEnd ? "last 20 s" : "first seconds") + ": the play test took longer than " + AudioTail.Span(timeout.TotalSeconds));
-            return Decode.Judge(atEnd, r.ExitCode, r.StdOut, r.StdErr);
+            if (r == null) return (new Issue(Kinds.TestTimeout, (atEnd ? "last 20 s" : "first seconds") + ": the play test took longer than " + AudioTail.Span(timeout.TotalSeconds)), false);
+            if (sound && Decode.NoDecoder(r.StdErr)) return (null, true);
+            var issue = Decode.Judge(atEnd, r.ExitCode, r.StdOut, r.StdErr);
+            if (issue != null) MustReach(path, r.StdErr);
+            return (issue, false);
         }
 
         /// <summary>Five small frames spread over the film: is the top half the same picture as the bottom, or the left as the right?</summary>
@@ -587,6 +792,8 @@ namespace Emby.MediaHealth.Core
             return r == null || !r.Success ? null : AudioTail.PacketEnds(r.StdOut);
         }
 
+        private static double ListedEnd(Probe probe) => probe.LateStart ? Math.Max(probe.Start, probe.Duration) : probe.Start + probe.Duration;
+
         /// <summary>
         /// Where the picture and the sound really end, read from the packets themselves (the lengths a file lists can
         /// be stale). Null when the sound doesn't run on past the picture by <see cref="AudioTail.MinSeconds"/> or
@@ -597,9 +804,9 @@ namespace Emby.MediaHealth.Core
             var video = probe?.MainVideo;
             var audio = probe?.streams.Where(s => s.codec_type == "audio").Select(s => s.index).ToList();
             if (video == null || audio == null || audio.Count == 0 || probe.Duration < 60) return null;
-            var end = probe.Start + probe.Duration;
+            var end = ListedEnd(probe);
             // The usual case, with nothing more to read: the file says its picture runs to the end.
-            var listed = video.Length.HasValue ? video.Start + video.Length.Value : (double?)null;
+            var listed = video.Length.HasValue && !probe.LateStart ? video.Start + video.Length.Value : (double?)null;
             if (listed.HasValue && end - listed.Value < AudioTail.MinSeconds) return null;
 
             var last = await PacketEnds(path, end - 30, 0, null, timeout, ct).ConfigureAwait(false);
@@ -624,6 +831,18 @@ namespace Emby.MediaHealth.Core
         }
 
         /// <summary>
+        /// Where the last picture or sound of a file ends, in seconds from its start, looked for from half a minute
+        /// before <paramref name="expected"/> on. Null when it can't be told.
+        /// </summary>
+        public async Task<double?> PlayEnd(string path, Probe probe, double expected, TimeSpan timeout, CancellationToken ct)
+        {
+            var tracks = probe.streams.Where(s => s.codec_type == "audio" || s.index == probe.MainVideo?.index).Select(s => s.index).ToList();
+            var ends = await PacketEnds(path, probe.Start + expected - 30, 0, null, timeout, ct).ConfigureAwait(false);
+            var mine = ends?.Where(e => tracks.Contains(e.Key)).Select(e => e.Value).ToList();
+            return mine == null || mine.Count == 0 ? (double?)null : mine.Max() - probe.Start;
+        }
+
+        /// <summary>
         /// Where the picture ends, found by reading every picture packet from the start with no jump into the file.
         /// Slow (it reads the whole file), so it is only the second opinion when the quick way says a fixed copy lost
         /// its end: on some files a jump near the end lands nowhere useful and the quick way comes back short.
@@ -643,7 +862,7 @@ namespace Emby.MediaHealth.Core
         {
             var video = probe?.MainVideo;
             if (video == null) return null;
-            var from = probe.Start + probe.Duration - 30;
+            var from = ListedEnd(probe) - 30;
             var last = await PacketEnds(path, from, 0, "V:0", timeout, ct).ConfigureAwait(false);
             if (last == null) return null;
             if (last.TryGetValue(video.index, out var v)) return v;
@@ -661,6 +880,8 @@ namespace Emby.MediaHealth.Core
         public async Task<double> PictureEnd(string path, Probe probe, TimeSpan timeout, CancellationToken ct)
         {
             var video = probe.MainVideo;
+            // Read from the pictures themselves when the listed lengths don't count from the first one.
+            if (probe.LateStart) return await VideoEnd(path, probe, timeout, ct).ConfigureAwait(false) ?? ListedEnd(probe);
             var end = probe.Start + probe.Duration;
             if (video.Length.HasValue) return Math.Min(video.Start + video.Length.Value, end);
             if (probe.Duration < 90) return end;

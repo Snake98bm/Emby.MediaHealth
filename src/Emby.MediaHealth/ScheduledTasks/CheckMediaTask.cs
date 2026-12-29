@@ -78,14 +78,21 @@ namespace Emby.MediaHealth.ScheduledTasks
                 LastResult = "Didn't run: " + TaskGate.BusyMessage + ".";
                 return;
             }
+            // The gate is given back however the run starts or ends: with a record file that can't be read or saved too.
+            try { await Execute(plugin, cfg, newOnly, cancellationToken, progress).ConfigureAwait(false); }
+            finally { TaskGate.Exit(); }
+        }
+
+        private async Task Execute(Plugin plugin, PluginConfiguration cfg, bool newOnly, CancellationToken cancellationToken, IProgress<double> progress)
+        {
             // On record for as long as it runs: a check cut off by a restart of Emby (an update of any plugin, a
             // reboot, a crash) is started again when Emby is back (NewFileWatcher).
             StopAsked = false;
             var run = System.Threading.Interlocked.Increment(ref _runs);
             var mark = plugin.CheckMark;
-            mark.Set(newOnly);
             // The list of results is shared with the fix and re-check queues: all work on the one copy in memory.
             var state = plugin.AcquireState();
+            mark.Set(newOnly);
             try
             {
                 plugin.ForgetRenames();
@@ -110,7 +117,6 @@ namespace Emby.MediaHealth.ScheduledTasks
                 DeepNow = null;
                 Left = null;
                 plugin.ReleaseState();
-                TaskGate.Exit();
             }
         }
 
@@ -132,7 +138,7 @@ namespace Emby.MediaHealth.ScheduledTasks
 
         private CheckOptions Options(PluginConfiguration cfg, Plugin plugin, int deepLevel) => new CheckOptions
         {
-            ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentBelowDb,
+            ZeroStepBytes = Math.Max(1, cfg.ZeroSampleStepMiB) * ZeroScan.MiB, DecodeTests = cfg.DecodeTests, FullRead = cfg.KeepChecksums, SilentBelowDb = cfg.SilentDb,
             DeepLevel = deepLevel, DeepLimit = TimeSpan.FromMinutes(Math.Max(0, cfg.DeepCheckMaxMinutes)), DeepMaxReadMBps = plugin.ReadCapMBps(),
             Hold = () => cfg.PauseWhilePlaying && _sessions.Sessions.Any(s => s.NowPlayingItem != null)
         };
@@ -153,11 +159,15 @@ namespace Emby.MediaHealth.ScheduledTasks
             try
             {
             plugin.RepairAfterCrash(state, line => log.Warn(line));
+            // Every question to the drives and shares is asked with the list of results let go: one that has stopped
+            // answering would keep a click on the page waiting for as long.
+            var offline = LibraryFolders(_library).Where(l => !Storage.Answers(l)).ToList();
+            foreach (var l in offline) log.Warn($"The library folder {l} is empty or can't be reached (drive or share offline?): what is on record for its files is kept");
             Hold();
             var again = state.ApplyRechecks();
             if (again > 0) log.Info($"{again} files listed as not playing at the start or as 3D are read again: this version tests recordings the right way");
 
-            var items = FindItems(cfg, state);
+            var items = FindItems(cfg, state, out var everyPath);
             // Listed runtimes are asked of TMDB with the list of results let go: the answers take a while to come.
             if (state.ListedMinutes == null) state.ListedMinutes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var listedKnown = new Dictionary<string, int>(state.ListedMinutes, StringComparer.OrdinalIgnoreCase);
@@ -175,15 +185,18 @@ namespace Emby.MediaHealth.ScheduledTasks
             // Before anything is dropped or cleaned up: backups and "restored" marks follow a moved or renamed video.
             try
             {
-                foreach (var m in MovedVideos.Reconnect(state, inLibrary)) log.Info($"{m.Key} is now {m.Value}: its backup and marks follow it");
+                foreach (var m in MovedVideos.Reconnect(state, everyPath)) log.Info($"{m.Key} is now {m.Value}: its backup and marks follow it");
             }
             catch (Exception ex) { log.Warn($"Couldn't look for moved videos: {ex.Message}"); }
             var cleaned = FixRunner.CleanOldBackups(state, cfg.KeepBackupDays, log, DateTime.UtcNow);
             if (cleaned > 0) log.Info($"Deleted {cleaned} backups older than {cfg.KeepBackupDays} days");
-            // Forget files Emby no longer lists (deleted or renamed), so the page shows only what is there.
+            // Forget files Emby no longer lists (deleted or renamed), so the page shows only what is there. A file only
+            // the settings leave out keeps its record (its checksum, its deep check) and is not shown. Nothing is
+            // forgotten when Emby lists no files at all.
             // A moved file's checksum is kept for a while, so the file can be compared with it at its new path.
             if (state.Departed == null) state.Departed = new List<DepartedFile>();
-            foreach (var gone in state.Results.Keys.Where(p => !inLibrary.Contains(p)).ToList())
+            foreach (var known in state.Results) known.Value.LeftOut = !inLibrary.Contains(known.Key) && everyPath.Contains(known.Key);
+            foreach (var gone in state.Results.Keys.Where(p => everyPath.Count > 0 && !everyPath.Contains(p)).ToList())
             {
                 CopyCheck.NoteGone(state, gone, state.Results[gone], DateTime.UtcNow);
                 state.Results.Remove(gone);
@@ -198,16 +211,22 @@ namespace Emby.MediaHealth.ScheduledTasks
             var showOf = items.OfType<Episode>().Where(e => !string.IsNullOrEmpty(e.Series?.Path))
                 .GroupBy(e => e.Series.Path, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.OrderBy(e => e.Path, StringComparer.OrdinalIgnoreCase).First().Path, g => g.Key, StringComparer.OrdinalIgnoreCase);
-            // An episode that is no longer its show's first one (an earlier one was added) hands the note on.
-            foreach (var known in state.Results.Where(kv => !showOf.ContainsKey(kv.Key)))
-                known.Value.Issues.RemoveAll(i => i.Kind == Kinds.ShowNfoBroken);
+            Let();
+            var shows = new Dictionary<string, Issue>(StringComparer.OrdinalIgnoreCase);
             foreach (var first in showOf)
             {
                 if (ct.IsCancellationRequested) break;
-                if (!state.Results.TryGetValue(first.Key, out var had)) continue;
+                shows[first.Key] = Nfo.JudgeShow(first.Value);
+            }
+            Hold();
+            // An episode that is no longer its show's first one (an earlier one was added) hands the note on.
+            foreach (var known in state.Results.Where(kv => !showOf.ContainsKey(kv.Key)))
+                known.Value.Issues.RemoveAll(i => i.Kind == Kinds.ShowNfoBroken);
+            foreach (var show in shows)
+            {
+                if (!state.Results.TryGetValue(show.Key, out var had)) continue;
                 had.Issues.RemoveAll(i => i.Kind == Kinds.ShowNfoBroken);
-                var show = Nfo.JudgeShow(first.Value);
-                if (show != null) had.Issues.Add(show);
+                if (show.Value != null) had.Issues.Add(show.Value);
             }
 
             // The same episode twice: worked out from Emby's own list at every run, so it follows renames and removals.
@@ -283,19 +302,32 @@ namespace Emby.MediaHealth.ScheduledTasks
             var split = plugin.SideBySide && deepLevel > 0;
             var deepQueue = new System.Collections.Concurrent.ConcurrentQueue<BaseItem>();
             Hold();
-            var due = items.Where(i => newOnly ? IsNew(state, i.Path) : IsDue(state, i.Path, cfg)).ToList();
+            var onRecord = new Dictionary<string, FileResult>(StringComparer.OrdinalIgnoreCase);
+            foreach (var i in items) if (state.Results.TryGetValue(i.Path, out var r)) onRecord[i.Path] = r;
+            Let();
+            FileResult Known(string path) => onRecord.TryGetValue(path, out var r) ? r : null;
+            var summary = new RunSummary { LogFile = log.FileName };
+            var due = new List<BaseItem>();
+            foreach (var i in items)
+            {
+                if (ct.IsCancellationRequested) break;
+                if (newOnly) { if (Known(i.Path)?.Stamp == null) due.Add(i); continue; }
+                if (IsDue(Known(i.Path), i.Path, cfg, out var away)) due.Add(i);
+                // On record and not due by age, but it can't be looked at: said at the end, or a share that is away
+                // would read as a library in good health.
+                else if (away) summary.Unreachable++;
+            }
             // The order chosen in Settings: library by library, and within one by folder name.
             var place = Libraries.Ranker(LibraryList(_library), cfg.LibraryOrder);
             due = due.OrderBy(i => place(i.Path)).ThenBy(i => i.Path, StringComparer.OrdinalIgnoreCase).ToList();
             if (split)
             {
-                foreach (var only in due.Where(i => state.Results.TryGetValue(i.Path, out var p) && DeepOnlyDue(p, i.Path, cfg)).ToList())
+                foreach (var only in due.Where(i => DeepOnlyDue(Known(i.Path), i.Path, cfg)).ToList())
                 {
                     due.Remove(only);
                     deepQueue.Enqueue(only);
                 }
             }
-            Let();
             if (cfg.Libraries != null && cfg.Libraries.Any(l => !string.IsNullOrWhiteSpace(l))) log.Info("Only the libraries ticked in Settings are checked");
             log.Info(newOnly
                 ? $"MediaHealth: started for files Emby has just added. {items.Count} files in the library, {due.Count} new to check now"
@@ -306,7 +338,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             var ffmpeg = FfmpegRunner.FromEmby(_ffmpeg);
             Func<int> cap = () => cfg.LimitFixSpeed ? plugin.ReadCapMBps() : 0;
             var fixer = new FixRunner(checker, new SarFixer(ffmpeg, checker) { MaxReadMBps = cap }, log, new TailTrimmer(ffmpeg, checker) { MaxReadMBps = cap })
-            { SilentBelowDb = cfg.SilentBelowDb, Unattended = true, Gate = gate, Other = plugin.OtherPlugins, LibraryFolders = () => LibraryFolders(_library) };
+            { SilentBelowDb = cfg.SilentDb, Unattended = true, Gate = gate, Other = plugin.OtherPlugins, LibraryFolders = () => LibraryFolders(_library), KeepFree = () => cfg.KeepFreeBytes };
             var auto = (cfg.AutoFixPixelShape ? FixWhat.PixelShape : FixWhat.None) | (cfg.AutoTrimSilentTail ? FixWhat.SilentTail : FixWhat.None);
             var limiter = new ReadLimiter(() => (long)plugin.ReadCapMBps() * 1000 * 1000)
             {
@@ -315,7 +347,6 @@ namespace Emby.MediaHealth.ScheduledTasks
                 HoldChanged = paused => log.Info(paused ? "Paused in the middle of a file: something is playing" : "Carrying on: nothing is playing")
             };
             if (deepLevel > 0) log.Info($"Deep check: {DeepCheck.Words(deepLevel)}, once per file" + (split ? ", in a queue of its own" : ""));
-            var summary = new RunSummary { LogFile = log.FileName };
             _scannedNow.Clear();
             var lastSave = DateTime.UtcNow;
             // Every queue's place is on disk at most half a minute behind.
@@ -323,7 +354,9 @@ namespace Emby.MediaHealth.ScheduledTasks
             {
                 if (DateTime.UtcNow - lastSave < TimeSpan.FromSeconds(30)) return;
                 lastSave = DateTime.UtcNow;
-                Save(plugin, state);
+                // One save that fails (another program has the file open) is made up by the next.
+                try { Save(plugin, state); }
+                catch (Exception ex) { log.Warn($"The record couldn't be saved just now, it is tried again: {ex.Message}"); }
             }
 
             // ffprobe or ffmpeg can't be started at all: stop here, or every file would be listed as unreadable.
@@ -357,6 +390,13 @@ namespace Emby.MediaHealth.ScheduledTasks
             long doneBytes = 0;
             var counted = 0;
             Left = Eta.Early(state.PaceBytesPerSecond, allBytes, due.Count, DateTime.Now);
+            // Files that are gone, by library folder: several in a row in one of them is a share that dropped out, not
+            // that many deleted files. (Null: that folder is given up for this run.)
+            var goneInRow = new Dictionary<string, List<Action>>(StringComparer.OrdinalIgnoreCase);
+            var roots = LibraryFolders(_library);
+            string RootOf(string path) => roots.Where(l => BackupPaths.IsInside(path, l)).OrderByDescending(l => l.Length).FirstOrDefault() ?? "";
+            // Files with a problem that were still being written, for one more run of their own.
+            var unsettled = 0;
             // Readings of (seconds into the run, bytes done), a few minutes apart, for the last hour's pace.
             var readings = new Queue<(double At, long Bytes)>();
 
@@ -421,7 +461,20 @@ namespace Emby.MediaHealth.ScheduledTasks
                         SaveNow();
                         continue;
                     }
-                    if (cfg.KeepChecksums && Unchanged(item.Path, previous))
+                    if (NotDueByAge(previous, cfg) && StampFits(item.Path, previous) && previous.Issues.Any(i => i.Kind == Kinds.Missing || i.Kind == Kinds.TestTimeout))
+                    {
+                        // Back after it was missing, or a test that ran out of time: its contents needn't be read again.
+                        Hold();
+                        previous.Issues.RemoveAll(i => i.Kind == Kinds.Missing);
+                        Let();
+                        if (!previous.Issues.Any(i => i.Kind == Kinds.TestTimeout))
+                        {
+                            progress.Report(100.0 * (n + 1) / due.Count);
+                            continue;
+                        }
+                        r = await checker.Check(item.Path, options, limiter, file.Token, previous).ConfigureAwait(false);
+                    }
+                    else if (cfg.KeepChecksums && Unchanged(item.Path, previous))
                     {
                         // Same size and date as when it was checked: compare the checksum only.
                         r = await checker.Recheck(item.Path, previous, options, limiter, file.Token).ConfigureAwait(false);
@@ -430,6 +483,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                             // (A deep check it still lacks comes at the next run, by itself.)
                             Hold();
                             previous.CheckedUtc = DateTime.UtcNow;
+                            previous.Issues.RemoveAll(i => i.Kind == Kinds.Missing);
                             summary.Checked++;
                             Let();
                             progress.Report(100.0 * (n + 1) / due.Count);
@@ -458,6 +512,13 @@ namespace Emby.MediaHealth.ScheduledTasks
                     if (_gaveWay) n--;
                     continue;
                 }
+                catch (UnreachableException ex)
+                {
+                    if (held) Let();
+                    log.Warn($"Skipped {item.Path}: {ex.Message}. It is tried again at the next run");
+                    summary.Unreachable++;
+                    continue;
+                }
                 catch (Exception ex)
                 {
                     // (An error while the list was held: let go of it, or every other job would wait for ever.)
@@ -470,6 +531,55 @@ namespace Emby.MediaHealth.ScheduledTasks
                     _file = null;
                     file.Dispose();
                 }
+                if (r.IsFolder) { progress.Report(100.0 * (n + 1) / due.Count); continue; }
+                if (r.Changed || r.Issues.Any(i => MediaRemover.DamageKinds.Contains(i.Kind)) && JustWritten(r.Stamp))
+                {
+                    log.Info($"{item.Path} is still being written (or was replaced while it was read): it is checked at the next run");
+                    unsettled++;
+                    progress.Report(100.0 * (n + 1) / due.Count);
+                    continue;
+                }
+                var root = RootOf(item.Path);
+                if (r.Stamp == null && r.Issues.Any(i => i.Kind == Kinds.Missing))
+                {
+                    if (goneInRow.TryGetValue(root, out var others) && others == null) { summary.Unreachable++; continue; }
+                    if (others == null) goneInRow[root] = others = new List<Action>();
+                    Hold();
+                    state.Results.TryGetValue(item.Path, out var kept);
+                    var note = r.Issues.First(i => i.Kind == Kinds.Missing);
+                    if (kept == null) state.Results[item.Path] = kept = new FileResult { Name = DisplayName(item), ItemId = item.Id.ToString("N"), CheckedUtc = r.CheckedUtc };
+                    // What is on record for it (its findings, its first checksum) is kept: it may come back.
+                    var said = kept.Issues.Any(i => i.Kind == Kinds.Missing);
+                    if (!said) kept.Issues.Insert(0, note);
+                    Let();
+                    var where = item.Path;
+                    others.Add(() =>
+                    {
+                        kept.Issues.RemoveAll(i => i.Kind == Kinds.Missing);
+                        if (kept.Stamp == null && kept.Written == null && kept.Issues.Count == 0) state.Results.Remove(where);
+                        newlyFound.RemoveAll(x => string.Equals(x.Path, where, StringComparison.OrdinalIgnoreCase) && x.What == Kinds.Title(Kinds.Missing));
+                    });
+                    if (others.Count >= 5)
+                    {
+                        Hold();
+                        foreach (var undo in others) undo();
+                        Let();
+                        summary.Checked -= others.Count - 1;
+                        summary.WithProblems -= others.Count - 1;
+                        summary.Unreachable += others.Count;
+                        goneInRow[root] = null;
+                        log.Warn($"{others.Count} files in a row are gone under {(root.Length > 0 ? root : "the same folder")}: that looks like a drive or share that dropped out, so none of them is listed as missing");
+                        continue;
+                    }
+                    log.Info($"{item.Path}: {Kinds.Title(Kinds.Missing)}");
+                    summary.Checked++;
+                    summary.WithProblems++;
+                    if (!said && !state.IsIgnored(item.Path, Kinds.Missing)) newlyFound.Add((item.Path, Kinds.Title(Kinds.Missing)));
+                    progress.Report(100.0 * (n + 1) / due.Count);
+                    SaveNow();
+                    continue;
+                }
+                if (r.Stamp != null) goneInRow.Remove(root);
                 if (r.Stamp == null && r.Issues.Count == 0)
                 {
                     // The file isn't there and its drive or share looks offline: what is on record for it (its findings,
@@ -504,6 +614,8 @@ namespace Emby.MediaHealth.ScheduledTasks
                 }
                 Hold();
                 state.Results.TryGetValue(item.Path, out var before);
+                foreach (var kind in state.RefreshIgnored(item.Path, r, before, (then, now) => plugin.OtherPlugins.ChangedInPlace(item.Path, then, now), EmbySide.Contains))
+                    log.Info($"{item.Path}: \"{Kinds.Title(kind)}\" was marked as fine for the file that was there before, so it counts again for this one");
                 var fresh = RunNotice.NewFindings(r, before, kind => state.IsIgnored(item.Path, kind));
                 state.Results[item.Path] = r;
                 summary.Checked++;
@@ -585,7 +697,12 @@ namespace Emby.MediaHealth.ScheduledTasks
             plugin.Slots.MustWait = null;
 
             Hold();
-            summary.Left = items.Count(i => !plugin.WasRenamed(i.Path) && (state.Results.ContainsKey(i.Path) || System.IO.File.Exists(i.Path)) && IsDue(state, i.Path, cfg));
+            onRecord.Clear();
+            foreach (var i in items) if (state.Results.TryGetValue(i.Path, out var r)) onRecord[i.Path] = r;
+            Let();
+            var left = items.Count(i => !plugin.WasRenamed(i.Path) && (Known(i.Path) != null || System.IO.File.Exists(i.Path)) && IsDue(Known(i.Path), i.Path, cfg, out _));
+            Hold();
+            summary.Left = left;
             summary.FinishedUtc = DateTime.UtcNow;
             state.LastRun = summary;
             Save(plugin, state);
@@ -594,9 +711,10 @@ namespace Emby.MediaHealth.ScheduledTasks
             LastResult = $"{(summary.Stopped ? "Stopped" : "Finished")} {DateTime.Now:d MMM HH:mm}: checked {summary.Checked}, {summary.WithProblems} with problems"
                          + (summary.Fixed + summary.FixFailed > 0 ? $", fixed {summary.Fixed}, not fixed {summary.FixFailed}" : "")
                          + (summary.Left > 0 ? $", {summary.Left} still to check" : "")
-                         + (summary.Unreachable > 0 ? $", {summary.Unreachable} couldn't be reached (drive or share offline?)" : "")
+                         + (summary.Unreachable > 0 ? $", {summary.Unreachable} couldn't be reached (drive or share offline?)" + (offline.Count > 0 ? ": " + string.Join(", ", offline) : "") : "")
                          + (summary.StopReason != null ? $" ({summary.StopReason})" : "") + ".";
             log.Summary(LastResult);
+            if (unsettled > 0 && !summary.Stopped) NewFileWatcher.AgainSoon();
             if (cfg.NotifyOnFindings)
             {
                 var (title, text) = RunNotice.Build(newlyFound, notFixed, log.FileName);
@@ -628,7 +746,7 @@ namespace Emby.MediaHealth.ScheduledTasks
             }
             if (!state.Results.TryGetValue(path, out var record)) return;
             var had = new HashSet<string>(record.Issues.Select(i => i.Kind));
-            record.Issues.RemoveAll(i => DeepCheck.IsDeepKind(i.Kind));
+            record.Issues.RemoveAll(i => DeepCheck.IsDeepKind(i.Kind) || deep.Any(d => d.Kind == i.Kind));
             var hadOthers = record.Issues.Count > 0;
             record.Issues.AddRange(deep);
             record.Deep = DeepCheck.Name(level);
@@ -693,6 +811,11 @@ namespace Emby.MediaHealth.ScheduledTasks
                     catch (OperationCanceledException)
                     {
                         // Given up for a fix or re-check of this file: its deep check comes at the next run.
+                    }
+                    catch (UnreachableException ex)
+                    {
+                        log.Warn($"Deep check of {item.Path} left for the next run: {ex.Message}");
+                        summary.Unreachable++;
                     }
                     catch (Exception ex)
                     {
@@ -806,12 +929,15 @@ namespace Emby.MediaHealth.ScheduledTasks
             var (matchedName, matchedYear) = Matched(item);
             string showFolder = null;
             var showLevel = !(item is Episode) || showOf == null || showOf.TryGetValue(item.Path, out showFolder);
-            var year = showLevel ? Metadata.Judge(item.Path, matchedName, matchedYear) : null;
+            // Only a year on the item's own folder is about the item: one further up belongs to all that is in it.
+            var own = OwnFolder(item);
+            var ownYear = Metadata.OwnYear(item.Path, own);
+            var year = showLevel ? Metadata.Judge(item.Path, matchedName, matchedYear, own) : null;
             if (year != null) found.Add(year);
             // A wrong year already says "wrong match": the title is only looked at when the year fits.
-            var title = year != null || !showLevel ? null : Metadata.JudgeTitle(item.Path, matchedYear, MatchedNames(item));
+            var title = year != null || !showLevel || !ownYear ? null : Metadata.JudgeTitle(item.Path, matchedYear, MatchedNames(item));
             // A show folder with no year in its name: its title alone is held against Emby's.
-            if (title == null && year == null && showFolder != null && Metadata.FolderYear(item.Path).Year == null)
+            if (title == null && year == null && showFolder != null && !ownYear)
                 title = Metadata.JudgeShowTitle(showFolder, matchedYear, MatchedNames(item));
             if (title != null) found.Add(title);
             if (item is Episode episode)
@@ -820,6 +946,9 @@ namespace Emby.MediaHealth.ScheduledTasks
             if (fast != null) found.Add(fast);
             return found;
         }
+
+        /// <summary>A film's own folder; for an episode its show's. Null when Emby doesn't say.</summary>
+        internal static string OwnFolder(BaseItem item) => item is Episode ep ? ep.Series?.Path : Path.GetDirectoryName(item.Path);
 
         /// <summary>The listed runtimes TMDB gave, by <see cref="RuntimeKey"/>; set at the start of a run from the saved list.</summary>
         private static volatile Dictionary<string, int> _listed = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -956,33 +1085,45 @@ namespace Emby.MediaHealth.ScheduledTasks
             try { return Math.Max(0, item.Size); } catch (Exception) { return 0; }
         }
 
-        private static bool Unchanged(string path, FileResult previous)
+        /// <summary>A problem in a file written to minutes ago may be a copy that is still going on.</summary>
+        private static bool JustWritten(FileStamp stamp) =>
+            stamp != null && (DateTime.UtcNow - new DateTime(stamp.LastWriteTicksUtc, DateTimeKind.Utc)).Duration() < Settled;
+
+        internal static TimeSpan Settled = TimeSpan.FromMinutes(3);
+
+        private static bool StampFits(string path, FileResult previous)
         {
-            if (previous?.Hash == null || previous.Stamp == null) return false;
+            if (previous?.Stamp == null) return false;
             try { return FileStamp.Of(path).Matches(previous.Stamp); }
             catch (Exception) { return false; }
         }
+
+        private static bool Unchanged(string path, FileResult previous) => previous?.Hash != null && StampFits(path, previous);
+
+        private static bool NotDueByAge(FileResult r, PluginConfiguration cfg) =>
+            r?.Stamp != null && !(cfg.RecheckDays > 0 && DateTime.UtcNow - r.CheckedUtc > TimeSpan.FromDays(cfg.RecheckDays));
 
         /// <summary>A file on record, unchanged and not due for its re-check, that only lacks the deep check asked for.</summary>
-        internal static bool DeepOnlyDue(FileResult previous, string path, PluginConfiguration cfg)
-        {
-            if (previous?.Stamp == null || !DeepCheck.Wanted(cfg.DeepCheck, previous.Deep)) return false;
-            if (cfg.RecheckDays > 0 && DateTime.UtcNow - previous.CheckedUtc > TimeSpan.FromDays(cfg.RecheckDays)) return false;
-            try { return FileStamp.Of(path).Matches(previous.Stamp); }
-            catch (Exception) { return false; }
-        }
+        internal static bool DeepOnlyDue(FileResult previous, string path, PluginConfiguration cfg) =>
+            DeepCheck.Wanted(cfg.DeepCheck, previous?.Deep) && NotDueByAge(previous, cfg)
+            && !previous.Issues.Any(i => i.Kind == Kinds.TestTimeout || i.Kind == Kinds.Missing) && StampFits(path, previous);
 
-        internal static bool IsDue(HealthState state, string path, PluginConfiguration cfg)
+        /// <param name="away">Set for a file on record that can't be looked at right now.</param>
+        internal static bool IsDue(FileResult r, string path, PluginConfiguration cfg, out bool away)
         {
-            if (!state.Results.TryGetValue(path, out var r) || r.Stamp == null) return true;
-            if (cfg.RecheckDays > 0 && DateTime.UtcNow - r.CheckedUtc > TimeSpan.FromDays(cfg.RecheckDays)) return true;
+            away = false;
+            if (!NotDueByAge(r, cfg)) return true;
+            // Not there last time, or a test ran out of time: tried again at every run.
+            if (r.Issues.Any(i => i.Kind == Kinds.TestTimeout || i.Kind == Kinds.Missing)) return true;
             try
             {
                 if (!FileStamp.Of(path).Matches(r.Stamp)) return true;
             }
             catch (Exception)
             {
-                return false;
+                // Deleted, and Emby hasn't noticed: read (and listed as missing) now. Away: left as it is.
+                away = Storage.MayBeOffline(path);
+                return !away;
             }
             // Unchanged and not due: only when a deeper check is asked for than this file has had.
             return DeepCheck.Wanted(cfg.DeepCheck, r.Deep);
@@ -1009,8 +1150,20 @@ namespace Emby.MediaHealth.ScheduledTasks
             catch (Exception) { return new List<string>(); }
         }
 
-        private List<BaseItem> FindItems(PluginConfiguration cfg, HealthState state)
+        /// <summary>The path of every film and episode Emby lists, whatever the settings leave out. Empty when Emby can't say.</summary>
+        internal static HashSet<string> EveryPath(ILibraryManager library)
         {
+            try
+            {
+                return new HashSet<string>(library.GetItemList(new InternalItemsQuery { Recursive = true, IncludeItemTypes = new[] { "Movie", "Episode" }, IsVirtualItem = false, HasPath = true })
+                    .Where(i => !string.IsNullOrEmpty(i.Path)).Select(i => i.Path), StringComparer.OrdinalIgnoreCase);
+            }
+            catch (Exception) { return new HashSet<string>(StringComparer.OrdinalIgnoreCase); }
+        }
+
+        private List<BaseItem> FindItems(PluginConfiguration cfg, HealthState state, out HashSet<string> everyPath)
+        {
+            everyPath = EveryPath(_library);
             var types = new List<string>();
             if (cfg.CheckMovies) types.Add("Movie");
             if (cfg.CheckEpisodes) types.Add("Episode");
@@ -1031,7 +1184,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                 .Where(i => !backups.Contains(i.Path) && !BackupPaths.IsInside(i.Path, backupFolder))
                 .Where(i => !Libraries.SkippedType(cfg.SkipExtensions, i.Path))
                 .Where(i => string.IsNullOrWhiteSpace(cfg.OnlyPathContains) || i.Path.IndexOf(cfg.OnlyPathContains.Trim(), StringComparison.OrdinalIgnoreCase) >= 0)
-                .Where(i => !string.IsNullOrEmpty(Path.GetExtension(i.Path)))
+                .Where(i => !string.IsNullOrEmpty(Path.GetExtension(i.Path)) && !Discs.Is(i.Path))
                 .GroupBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
                 .Select(g => g.First())
                 .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)

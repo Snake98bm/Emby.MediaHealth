@@ -286,6 +286,7 @@ namespace Emby.MediaHealth.Core
                 var outcome = new Outcome();
                 foreach (var m in journal.Moves.Where(m => File.Exists(Path.Combine(journal.Dir, m.To))))
                     outcome.Renamed[Path.Combine(journal.Dir, m.From)] = Path.Combine(journal.Dir, m.To);
+                RenameList.Add(outcome.Renamed);
                 UpdateNfos(journal, mode, backupFolder, outcome);
                 YearFixer.Remap(state, new YearFixer.Renamed { Paths = outcome.Renamed }, Kinds.EpisodeRenumbered, Kinds.DuplicateEpisode);
                 outcome.Record(state);

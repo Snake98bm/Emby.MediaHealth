@@ -61,6 +61,7 @@ namespace Emby.MediaHealth.Core
         public const string AudioTailSilent = "audio_tail_silent";
         public const string AudioTailSound = "audio_tail_sound";
         public const string TestTimeout = "test_timeout";
+        public const string SoundUntested = "sound_untested";
         public const string SarMismatch = "sar_mismatch";
         public const string SarOdd = "sar_odd";
         public const string DarOdd = "dar_odd";
@@ -137,6 +138,8 @@ namespace Emby.MediaHealth.Core
             (LowBitrate, "Very low bitrate", "Poor quality or partial. Consider replacing it."),
             (SpedUp25, "Probably sped up to 25 pictures a second (plays 4% fast)",
                 "A title shot at 24 pictures a second that was converted for European TV by simply playing it faster: it runs about 4% short and voices and music sound a little higher. This is a note, not damage, and it is a guess from the frame rate and where Emby says the title was made. Nothing is fixed here, because slowing it back down means re-encoding the sound. If it bothers you, replace the file with a 24 (23.976) copy; otherwise mark it as fine."),
+            (SoundUntested, "A sound track can't be tested here (not a sign of damage)",
+                "The server's ffmpeg has no decoder for this kind of sound, so only the picture was tested. Emby can't convert this sound either: a player that can't play it itself stays silent. Nothing needed if it plays for you."),
             (TestTimeout, "A play test ran out of time (not a sign of damage)", "Nothing needed: the file or the disk was slow. It is tested again at the next check."),
         };
 
@@ -183,7 +186,7 @@ namespace Emby.MediaHealth.Core
                 case EpisodeUnnumbered: case SeasonFolderMismatch: case DuplicateEpisode: return "labeled";
                 case SarMismatch: case SarOdd: case DarOdd: case Looks3D: case AudioTailSilent: case AudioTailSound: return "picture";
                 case VeryShort: case LowBitrate: case SpedUp25: return "quality";
-                case TestTimeout: case DeepTimeout: return "unfinished";
+                case TestTimeout: case SoundUntested: case DeepTimeout: return "unfinished";
                 default: return "damaged";
             }
         }
@@ -512,6 +515,21 @@ namespace Emby.MediaHealth.Core
             ErrorText.LeftOutMark,
             RegexOptions.Compiled);
 
+        // The file, or the share it is on, couldn't be opened or read at that moment: no word about the film itself.
+        private static readonly Regex Away = new Regex(
+            @"No such file or directory|Host is down|Stale (?:NFS )?file handle|Transport endpoint is not connected|Network is (?:down|unreachable)|No route to host|" +
+            @"Connection (?:timed out|refused|reset)|Operation timed out|network (?:path|name)|semaphore timeout|Input/output error|I/O error",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        /// <summary>Whether ffmpeg or ffprobe says it couldn't get at the file.</summary>
+        public static bool CouldNotOpen(string stderr) => Away.IsMatch(stderr ?? "");
+
+        // "Decoding requested, but no decoder found for: ac4" (6 and later), "Decoder (codec ac4) not found for input stream #0:1" (5).
+        private static readonly Regex NoDecoderLine = new Regex(@"no decoder found|Decoder \(codec [^)]*\) not found", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        /// <summary>ffmpeg refused to start because it has no decoder for one of the tracks asked for.</summary>
+        public static bool NoDecoder(string stderr) => NoDecoderLine.IsMatch(stderr ?? "");
+
         public static int Frames(string progress)
         {
             var frames = 0;
@@ -580,8 +598,10 @@ namespace Emby.MediaHealth.Core
         }
 
         /// <summary>Emby's year for the movie (or the show, for an episode) is more than a year off the folder's.</summary>
-        public static Issue Judge(string path, string matchedName, int? matchedYear)
+        /// <param name="own">The item's own folder (a film's, or the show's): a year on a folder further up belongs to all that is in it. Null: not looked at.</param>
+        public static Issue Judge(string path, string matchedName, int? matchedYear, string own = null)
         {
+            if (own != null && !OwnYear(path, own)) return null;
             var (folderYear, folder) = FolderYear(path);
             if (folderYear == null || matchedYear == null || matchedYear <= 0) return null;
             var off = Math.Abs(folderYear.Value - matchedYear.Value);
@@ -590,6 +610,13 @@ namespace Emby.MediaHealth.Core
             // 1994 in Germany and 1996 in the US), not a wrong match.
             if (off == 2 && string.Join(" ", Words(YearInName.Split(folder)[0])) == string.Join(" ", Words(matchedName)) && Words(matchedName).Count > 0) return null;
             return new Issue(Kinds.YearMismatch, $"folder \"{folder}\" but Emby has {matchedName} ({matchedYear})");
+        }
+
+        /// <summary>Whether the folder with the year is the item's own.</summary>
+        public static bool OwnYear(string path, string own)
+        {
+            var folder = YearFixer.YearFolder(path);
+            return folder != null && string.Equals(folder.TrimEnd('/', '\\'), (own ?? "").TrimEnd('/', '\\'), StringComparison.OrdinalIgnoreCase);
         }
 
         private static readonly Regex NotWord = new Regex(@"[^\p{L}\p{Nd}]+", RegexOptions.Compiled);

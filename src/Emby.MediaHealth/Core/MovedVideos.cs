@@ -82,6 +82,12 @@ namespace Emby.MediaHealth.Core
                     b.BackupPath = at;
                 }
                 b.OriginalPath = to;
+                // The MKV an AVI was copied into moved with the folder.
+                if (b.ConvertedTo != null && !exists(b.ConvertedTo) && Paths.Equals(Path.GetDirectoryName(b.ConvertedTo), dir))
+                {
+                    var mkv = Path.Combine(Path.GetDirectoryName(to) ?? "", Path.GetFileName(b.ConvertedTo));
+                    if (exists(mkv)) b.ConvertedTo = mkv;
+                }
                 moved[old] = to;
             }
 

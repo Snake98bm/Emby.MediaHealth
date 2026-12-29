@@ -152,6 +152,9 @@ namespace Emby.MediaHealth
 
         /// <summary>"Movies", "TV shows"... as Emby has the library; empty for a mixed one.</summary>
         public string Holds { get; set; }
+
+        /// <summary>Home videos, music videos and such: MediaHealth checks films and episodes only.</summary>
+        public bool NotChecked { get; set; }
     }
 
     [Route("/MediaHealth/CleanBackups", "GET", Summary = "How the look for backup files on no list is going", IsHidden = true)]
@@ -432,7 +435,7 @@ namespace Emby.MediaHealth
                 System = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
                 Path = path
             };
-            input.Settings.Add($"KeepChecksums {cfg.KeepChecksums}, DecodeTests {cfg.DecodeTests}, ZeroSampleStepMiB {cfg.ZeroSampleStepMiB}, MaxReadMBps {cfg.MaxReadMBps}, SilentBelowDb {cfg.SilentBelowDb}, RecheckDays {cfg.RecheckDays}, DeepCheck {(string.IsNullOrEmpty(cfg.DeepCheck) ? "Off" : cfg.DeepCheck)}");
+            input.Settings.Add($"KeepChecksums {cfg.KeepChecksums}, DecodeTests {cfg.DecodeTests}, ZeroSampleStepMiB {cfg.ZeroSampleStepMiB}, MaxReadMBps {cfg.MaxReadMBps}, SilentBelowDb {cfg.SilentDb}, KeepFreeGb {cfg.KeepFreeGb}, RecheckDays {cfg.RecheckDays}, DeepCheck {(string.IsNullOrEmpty(cfg.DeepCheck) ? "Off" : cfg.DeepCheck)}");
             try
             {
                 var info = new System.IO.FileInfo(path);
@@ -476,7 +479,7 @@ namespace Emby.MediaHealth
             return new ReportDto { Text = FileReport.Build(input, request.Scrub) };
         }
 
-        private CleanupJob Cleanup => Plugin.Cleanup(() => _library.GetVirtualFolders().SelectMany(f => f.Locations ?? new string[0]).ToList());
+        private CleanupJob Cleanup => Plugin.Cleanup(() => _library.GetVirtualFolders().SelectMany(f => f.Locations ?? new string[0]).ToList(), () => CheckMediaTask.EveryPath(_library));
 
         private static CleanBackupsDto Clean(CleanupJob.View v) => new CleanBackupsDto
         {
@@ -507,6 +510,8 @@ namespace Emby.MediaHealth
                     : string.Equals(l.Kind, "homevideos", StringComparison.OrdinalIgnoreCase) ? "Home videos"
                     : string.Equals(l.Kind, "musicvideos", StringComparison.OrdinalIgnoreCase) ? "Music videos"
                     : string.IsNullOrEmpty(l.Kind) ? "Mixed" : "",
+                NotChecked = !string.IsNullOrEmpty(l.Kind) && !string.Equals(l.Kind, "movies", StringComparison.OrdinalIgnoreCase) && !string.Equals(l.Kind, "tvshows", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(l.Kind, "mixed", StringComparison.OrdinalIgnoreCase),
                 Ticked = chosen.Count == 0 || chosen.Any(c => string.Equals(c, l.Id, StringComparison.OrdinalIgnoreCase) || string.Equals(c, l.Name, StringComparison.OrdinalIgnoreCase))
             }).ToList();
         }
@@ -573,7 +578,7 @@ namespace Emby.MediaHealth
             {
                 // Every file with a finding that isn't marked as fine. A file that is gone, and that Emby no longer
                 // lists either, comes off the list now; the rest go to the re-check queue, behind single clicks.
-                var listed = state.Results.Where(kv => kv.Value.Issues.Any(i => !state.IsIgnored(kv.Key, i.Kind))).Select(kv => kv.Key).ToList();
+                var listed = state.Results.Where(kv => !kv.Value.LeftOut && kv.Value.Issues.Any(i => !state.IsIgnored(kv.Key, i.Kind))).Select(kv => kv.Key).ToList();
                 if (listed.Count == 0) return Build(false, "Nothing to check: no problems are listed.");
                 var gone = listed.Where(p => Sweep.IsGone(p, System.IO.File.Exists, System.IO.Directory.Exists) && NotInEmby(p)).ToList();
                 if (gone.Count > 0) Plugin.WithState(s => { foreach (var p in gone) s.Results.Remove(p); });
@@ -887,7 +892,8 @@ namespace Emby.MediaHealth
                       (state.LastRun.Left > 0 ? $", {state.LastRun.Left} still to check" : "") + "."
                     : "Not run yet.");
 
-            var groups = state.Results
+            // A file the settings leave out (a library that isn't ticked) keeps its record, but isn't listed.
+            var groups = state.Results.Where(kv => !kv.Value.LeftOut)
                 .SelectMany(kv => kv.Value.Issues.Select(i => (Path: kv.Key, Result: kv.Value, Issue: i)))
                 .Select(x => (x.Path, x.Result, x.Issue, Ignored: state.IsIgnored(x.Path, x.Issue.Kind)))
                 .Where(x => includeIgnored || !x.Ignored)
@@ -948,8 +954,8 @@ namespace Emby.MediaHealth
                 FixNext = waiting.Take(15).ToList(),
                 FixNextCount = waiting.Count,
                 // A record without a check time is a wrong match listed before the file itself was read.
-                Checked = state.Results.Count(kv => kv.Value.CheckedUtc != default(DateTime)),
-                WithProblems = state.Results.Count(kv => kv.Value.Issues.Any(i => !state.IsIgnored(kv.Key, i.Kind))),
+                Checked = state.Results.Count(kv => !kv.Value.LeftOut && kv.Value.CheckedUtc != default(DateTime)),
+                WithProblems = state.Results.Count(kv => !kv.Value.LeftOut && kv.Value.Issues.Any(i => !state.IsIgnored(kv.Key, i.Kind))),
                 Groups = groups,
                 Backups = state.Backups.OrderByDescending(b => b.CreatedUtc).Select(b => new BackupDto
                 {

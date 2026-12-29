@@ -216,9 +216,9 @@ namespace Emby.MediaHealth.Core
         /// </summary>
         public static string PrepareCopy(string original, string backupFolder)
         {
-            var backup = BackupPaths.For(original, BackupMode.BackupFolder, backupFolder);
-            Directory.CreateDirectory(Path.GetDirectoryName(backup));
-            var part = backup + PartSuffix;
+            var part = PartFor(original, backupFolder);
+            Directory.CreateDirectory(Path.GetDirectoryName(part));
+            lock (Parts) Parts.Add(part);
             try
             {
                 TryDelete(part);
@@ -227,9 +227,28 @@ namespace Emby.MediaHealth.Core
             }
             catch
             {
-                TryDelete(part);
+                PartDone(part);
                 throw;
             }
+        }
+
+        /// <summary>The temporary name of the copy <see cref="PrepareCopy"/> makes.</summary>
+        public static string PartFor(string original, string backupFolder) => BackupPaths.For(original, BackupMode.BackupFolder, backupFolder) + PartSuffix;
+
+        // The part files made since Emby started and not done with: any other is a leftover of a hard stop.
+        private static readonly System.Collections.Generic.HashSet<string> Parts = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        public static bool PartInUse(string part)
+        {
+            lock (Parts) return Parts.Contains(part);
+        }
+
+        /// <summary>The copy was moved into its place, or isn't needed: deletes what is left of it.</summary>
+        public static void PartDone(string part)
+        {
+            if (part == null) return;
+            TryDelete(part);
+            lock (Parts) Parts.Remove(part);
         }
 
         private static bool IsSideBySide(BackupEntry entry) =>

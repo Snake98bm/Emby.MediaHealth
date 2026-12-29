@@ -187,6 +187,34 @@ Two fixes that were refused by their own after-check (forum report):
 - **Pixel shape on MP4**: frame sizes like 1916x1036 came out a hair off square again (28801:28800, 32767:32766) and the fixed copy was thrown away. ffmpeg's `-aspect` option rounds the shape to numbers up to 255. The fix now leaves that option out when it can't carry the shape exactly, and tries the other way before giving up.
 - **Silent end trim**: "its picture ends at 0.0s" on a copy that was fine. When no picture was found in the copy's last half minute (another track keeps the file long, or cover art is listed as the first video), that was taken for no picture at all. The last picture is now looked for, and cover art is never taken for the film's video in any test.
 
+## 0.7.0
+
+Fewer wrong findings:
+
+- **A drive or share that drops out is no longer read as damage.** A file that can't be opened just now is skipped and tried again at the next run, in the play tests, the deep check and the check for missing files. When several files in a row are gone from one library, none of them is listed. What was on record is kept.
+- **TV recordings in the deep check**: a recording that starts or stops in the middle of a picture is no longer listed as damaged, and a jump in its clock no longer counts as missing picture or low quality.
+- **Deep check, keyframes only**: films with few full pictures, Theora films and films cut out of a longer one are no longer listed as cut short.
+- **A sound track this server's ffmpeg can't decode** gets a note of its own instead of "won't play".
+- **A file that is still being copied** is left for the next run (with "Check new files" on, for a run 15 minutes later).
+- **The year on a folder** only counts when it is the film's or show's own folder, not a collection's. Disc images and disc folders are left out.
+
+Found where it was missed:
+
+- **Full decode** finds a picture that stops long before the sound, and lost pictures after a pause for playback.
+- **"Mark as fine" belongs to the file it was given to.** A new copy with the same problem is listed again.
+- A test that ran out of time is made again at the next run.
+
+Safer fixes, deletes and restores:
+
+- **Keep this much free on the drive** (Backups tab, 100 GB): a fix that would leave less isn't started.
+- A second copy of an episode is only deleted when the copy that stays has been checked. If it hasn't, it is checked first.
+- A year or title rename only touches the film's or show's own folder, never a library folder or one that holds other titles.
+- Backups follow a film whose folder was renamed or moved, also for Restore and the clean-up. The backup of a film that is damaged or missing is kept past its date.
+- Restore refuses when the film's drive or folder can't be reached. Half-made backup copies are cleaned up after a crash.
+- Unticking a library, or a filter on the path, hides its files instead of forgetting them.
+- The page answers while a check looks through the library. "Counts as silent" can't be saved empty or above -20 dB.
+- The file report leaves out more names when names are removed.
+
 ## 0.6.7
 
 - **The check picks up again after any restart of Emby.** Until now a running check was only started again when MediaHealth's own update restarted Emby. Now a check that is cut off by any restart (another plugin's update, a reboot, a crash) starts again two minutes after Emby is back and carries on with the files that are left. A check you stop yourself, with Stop on the page or in Emby's Scheduled Tasks, is not started again.
