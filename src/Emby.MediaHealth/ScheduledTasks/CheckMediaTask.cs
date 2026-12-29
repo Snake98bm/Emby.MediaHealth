@@ -78,6 +78,12 @@ namespace Emby.MediaHealth.ScheduledTasks
                 LastResult = "Didn't run: " + TaskGate.BusyMessage + ".";
                 return;
             }
+            // On record for as long as it runs: a check cut off by a restart of Emby (an update of any plugin, a
+            // reboot, a crash) is started again when Emby is back (NewFileWatcher).
+            StopAsked = false;
+            var run = System.Threading.Interlocked.Increment(ref _runs);
+            var mark = plugin.CheckMark;
+            mark.Set(newOnly);
             // The list of results is shared with the fix and re-check queues: all work on the one copy in memory.
             var state = plugin.AcquireState();
             try
@@ -88,6 +94,17 @@ namespace Emby.MediaHealth.ScheduledTasks
             }
             finally
             {
+                if (!CheckMarker.KeepAfter(cancellationToken.IsCancellationRequested, StopAsked)) mark.Clear();
+                else
+                {
+                    // Cancelled without the page's Stop: Emby is going down, or someone stopped the task in Emby's
+                    // own list. In the second case Emby is still up in a few minutes, and the mark goes.
+                    _unmark?.Dispose();
+                    _unmark = new System.Threading.Timer(_ =>
+                    {
+                        if (System.Threading.Volatile.Read(ref _runs) == run) mark.Clear();
+                    }, null, CheckMarker.ShutdownWindow, System.Threading.Timeout.InfiniteTimeSpan);
+                }
                 plugin.Slots.MustWait = null;
                 ScanNow = null;
                 DeepNow = null;
@@ -96,6 +113,11 @@ namespace Emby.MediaHealth.ScheduledTasks
                 TaskGate.Exit();
             }
         }
+
+        /// <summary>The page's Stop was pressed for the running check: it is not started again by itself.</summary>
+        internal static volatile bool StopAsked;
+        private static int _runs;
+        private static System.Threading.Timer _unmark;
 
         /// <summary>What the scan and the deep check queues are on, for their lines on the page; null when idle.</summary>
         internal static volatile string ScanNow, DeepNow;

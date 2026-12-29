@@ -488,6 +488,9 @@ namespace Emby.MediaHealth
 
         // ---- Updates from GitHub releases, as in SubRemover
 
+        /// <summary>Says a check is running, so one cut off by a restart of Emby is started again.</summary>
+        internal CheckMarker CheckMark => new CheckMarker(_paths.PluginConfigurationsPath);
+
         internal UpdateStateStore UpdateStore => new UpdateStateStore(_paths.PluginConfigurationsPath, _json);
 
         /// <summary>
