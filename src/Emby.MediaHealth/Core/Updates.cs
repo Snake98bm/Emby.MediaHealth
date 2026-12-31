@@ -255,6 +255,15 @@ namespace Emby.MediaHealth.Core
         /// <summary>Beta releases (GitHub pre-releases) count too. Off: only normal releases are installed.</summary>
         internal bool Beta { get; set; }
 
+        /// <summary>When this Emby was started; null when it can't be told.</summary>
+        internal DateTime? EmbyStartedUtc { get; set; }
+
+        internal static DateTime? ProcessStart()
+        {
+            try { using (var p = System.Diagnostics.Process.GetCurrentProcess()) return p.StartTime.ToUniversalTime(); }
+            catch (Exception) { return null; }
+        }
+
         /// <param name="install">Put a newer release in place; otherwise only note that it's there.</param>
         /// <param name="manual">Clicked on the settings page: install even after a restart that didn't take.</param>
         internal async Task<UpdateOutcome> Run(bool install, bool manual, Action<string> log, CancellationToken cancellationToken)
@@ -290,14 +299,17 @@ namespace Emby.MediaHealth.Core
                 // Version numbers alone aren't enough: a local build "1.0.7-alpha.3" has the numbers of release 1.0.7.
                 if (asset != null && asset.size > 0 && UpdateInstaller.Verify(_pluginFile, latest, asset.size, asset.digest) == null)
                 {
-                    if (state.RestartedFor == latest.ToString() && !manual)
+                    if ((state.RestartedFor == latest.ToString() || RestartedSince(state, latest)) && !manual)
                     {
                         state.Problem = $"Emby was restarted for v{latest}, but MediaHealth v{_running} is still running. " +
                                         $"Check the plugins folder for a second MediaHealth DLL; the new one is {_pluginFile}.";
                         log?.Invoke("MediaHealth: " + state.Problem);
                         return Done(state, UpdateOutcome.StillOld);
                     }
+                    // Put there by hand: the time it was first seen counts.
+                    if (state.InstalledVersion != latest.ToString() || state.InstalledUtc == null) state.InstalledUtc = _utcNow();
                     state.InstalledVersion = latest.ToString();
+                    log?.Invoke($"MediaHealth v{latest} is in the plugins folder already and starts working when Emby restarts (running v{_running})");
                     return Done(state, UpdateOutcome.WaitingForRestart);
                 }
 
@@ -362,6 +374,13 @@ namespace Emby.MediaHealth.Core
                 return Fail(state, "The update check failed: " + ex.Message, log);
             }
         }
+
+        /// <summary>
+        /// Emby was restarted (by hand too) after the release was put in place, and still runs the old one: most likely a
+        /// second copy of the DLL. Asking for another restart every day would not help.
+        /// </summary>
+        private bool RestartedSince(UpdateState state, PluginVersion latest) =>
+            EmbyStartedUtc != null && state.InstalledUtc != null && state.InstalledVersion == latest.ToString() && EmbyStartedUtc > state.InstalledUtc;
 
         private UpdateOutcome Done(UpdateState state, UpdateOutcome outcome)
         {

@@ -327,6 +327,22 @@ public class UpdateTests : IDisposable
     }
 
     [Fact]
+    public async Task A_restart_by_hand_that_didnt_take_stops_the_daily_ask_for_a_restart()
+    {
+        var (updater, store, target) = Make(new FakeSource { Release = ReleaseOf(BuiltVersion) }, Older.ToString());
+        updater.EmbyStartedUtc = DateTime.UtcNow.AddHours(-1);
+        Assert.Equal(UpdateOutcome.Installed, await updater.Run(true, false, null, CancellationToken.None));
+        Assert.Equal(UpdateOutcome.WaitingForRestart, await updater.Run(true, false, null, CancellationToken.None));
+
+        // Emby was started again since, and the old version still runs: a second copy of the DLL.
+        updater.EmbyStartedUtc = DateTime.UtcNow.AddHours(1);
+        Assert.Equal(UpdateOutcome.StillOld, await updater.Run(true, false, null, CancellationToken.None));
+        Assert.Equal(UpdateOutcome.StillOld, await updater.Run(true, false, null, CancellationToken.None));
+        Assert.Contains("second", store.Load().Problem);
+        Assert.Equal(UpdateOutcome.WaitingForRestart, await updater.Run(true, manual: true, null, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task After_the_restart_the_new_version_is_up_to_date_and_the_restart_is_forgotten()
     {
         var (updater, store, _) = Make(new FakeSource { Release = ReleaseOf(BuiltVersion) }, BuiltVersion.ToString());

@@ -548,7 +548,7 @@ namespace Emby.MediaHealth
             PluginVersion.Parse(VersionText),
             PluginFile(),
             Path.Combine(_paths.PluginConfigurationsPath, "mediahealth-update"))
-        { Beta = Configuration.UpdateToBeta };
+        { Beta = Configuration.UpdateToBeta, EmbyStartedUtc = Updater.ProcessStart() };
 
         // Set by "Install now": the next update run installs even when installing automatically is off.
         private int _updateInstallClick;
