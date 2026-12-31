@@ -21,11 +21,11 @@ namespace Emby.MediaHealth.Core
             if (video != null && Directory.Exists(Path.GetDirectoryName(video) ?? ""))
             {
                 say($"Cleaning up after a fix that was cut short: {video}");
-                var done = Leftovers.RepairSwap(state);
-                if (done != null) say(done);
-                Leftovers.Clean(video);
+                state.CutShort.Add(new CutShortSwap { Video = video, Backup = state.InProgressBackup });
                 state.InProgress = null;
+                state.InProgressBackup = null;
             }
+            Swaps(state, say);
             // Copies into the backup folder that were cut short.
             foreach (var part in state.Copying.Where(p => !BackupManager.PartInUse(p)).ToList())
             {
@@ -40,6 +40,28 @@ namespace Emby.MediaHealth.Core
                 state.Copying.Remove(part);
             }
             foreach (var line in EpisodeRenamer.Repair(state, mode, backupFolder)) say(line);
+        }
+
+        /// <summary>
+        /// Puts right every swap that stopped half way: the original goes back when its video is missing, a backup that
+        /// was made and not listed goes on the list. One whose folder can't be reached, or that fails again, is kept for
+        /// the next time. Call with the list of results held.
+        /// </summary>
+        public static void Swaps(HealthState state, Action<string> say)
+        {
+            foreach (var swap in state.CutShort.ToList())
+            {
+                var video = swap.Video;
+                if (!Directory.Exists(Path.GetDirectoryName(video) ?? "")) continue;
+                var done = Leftovers.RepairSwap(state, video, swap.Backup, out var failed);
+                if (done != null) say(done);
+                var missing = !File.Exists(video);
+                Leftovers.Clean(video);
+                if (missing && done == null && File.Exists(video)) say($"put the original of {video} back after a fix that was cut short");
+                // The video still isn't there and its original is: tried again at the next start or run.
+                if (failed || !File.Exists(video) && File.Exists(video + Leftovers.OldSuffix)) continue;
+                state.CutShort.Remove(swap);
+            }
         }
     }
 }

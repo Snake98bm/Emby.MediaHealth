@@ -213,6 +213,7 @@ namespace Emby.MediaHealth.Core
             else if (all.IndexOf("moov atom not found", StringComparison.OrdinalIgnoreCase) >= 0) means = "an MP4 whose index is missing, which is written last: the copy or download stopped before the end";
             else if (all.IndexOf("EBML header parsing failed", StringComparison.OrdinalIgnoreCase) >= 0) means = "it doesn't begin like a Matroska (.mkv) file: its start is overwritten or it is another kind of file";
             else if (all.IndexOf("Invalid data found when processing input", StringComparison.OrdinalIgnoreCase) >= 0) means = "its start is not what its file type calls for: damaged, or not a video at all";
+            else if (Decode.ReadFailed(all)) means = "the disk can't read its first part (a bad spot), or the file is cut off right at its start: other files in the library could be read at that moment";
             else if (all.IndexOf("Permission denied", StringComparison.OrdinalIgnoreCase) >= 0) means = "Emby's account has no right to read it: not damage";
             else if (all.IndexOf("No such file", StringComparison.OrdinalIgnoreCase) >= 0 || all.IndexOf("network", StringComparison.OrdinalIgnoreCase) >= 0) means = "the file or its share couldn't be reached at that moment: check it again";
             return means == null ? text : text + ". Likely: " + means + ".";
@@ -283,7 +284,12 @@ namespace Emby.MediaHealth.Core
             }
 
             var (probe, probeTimedOut, probeError) = await ProbeWhy(path, options.ToolTimeout, ct).ConfigureAwait(false);
-            if (probe == null && !probeTimedOut) MustReach(path, probeError);
+            if (probe == null && !probeTimedOut && DiskError(path, probeError))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(options.ReadAgainWaitSeconds), ct).ConfigureAwait(false);
+                (probe, probeTimedOut, probeError) = await ProbeWhy(path, options.ToolTimeout, ct).ConfigureAwait(false);
+            }
+            if (probe == null && !probeTimedOut) MustReach(path, probeError, true);
             if (probe == null)
                 Add(probeTimedOut
                     ? new Issue(Kinds.TestTimeout, "ffprobe took longer than " + AudioTail.Span(options.ToolTimeout.TotalSeconds) + " to open it; the disk may have been busy")
@@ -321,12 +327,17 @@ namespace Emby.MediaHealth.Core
             }
             else if (options.FullRead)
             {
-                using (var s = OpenSequential(path))
+                try
                 {
-                    var (hash, zeros) = FullPass.Read(s, limiter, ct);
-                    result.Hash = hash;
-                    Add(ZeroScan.Judge(zeros, size));
+                    using (var s = OpenSequential(path))
+                    {
+                        var (hash, zeros) = FullPass.Read(s, limiter, ct);
+                        result.Hash = hash;
+                        Add(ZeroScan.Judge(zeros, size));
+                    }
                 }
+                // Listed as unreadable already, for the same bad spot on the disk.
+                catch (IOException) when (probe == null && !probeTimedOut && Reachable(path)) { }
             }
             else
             {
@@ -360,12 +371,12 @@ namespace Emby.MediaHealth.Core
                 var sound = true;
                 async Task<Issue> Test(double at, int seconds, bool atEnd)
                 {
-                    var (issue, refused) = await DecodeTest(path, at, seconds, atEnd, sound, options.ToolTimeout, ct).ConfigureAwait(false);
+                    var (issue, refused) = await DecodeTest(path, at, seconds, atEnd, sound, options.ToolTimeout, options.ReadAgainWaitSeconds, ct).ConfigureAwait(false);
                     if (!refused || !sound) return issue;
                     sound = false;
                     var track = probe.streams.First(s => s.codec_type == "audio");
                     Add(new Issue(Kinds.SoundUntested, $"the first sound track ({(!string.IsNullOrEmpty(track.codec_name) ? track.codec_name : string.IsNullOrEmpty(track.codec_tag_string) || track.codec_tag_string[0] == '[' ? "format unknown" : track.codec_tag_string)}) can't be decoded by this server's ffmpeg; the picture was tested without it"));
-                    return (await DecodeTest(path, at, seconds, atEnd, false, options.ToolTimeout, ct).ConfigureAwait(false)).Issue;
+                    return (await DecodeTest(path, at, seconds, atEnd, false, options.ToolTimeout, options.ReadAgainWaitSeconds, ct).ConfigureAwait(false)).Issue;
                 }
                 Add(await StartTest(video, probe.Start, duration, Test).ConfigureAwait(false));
                 var videoEnd = (tail?.VideoEnd ?? await PictureEnd(path, probe, options.ToolTimeout, ct).ConfigureAwait(false)) - probe.Start;
@@ -379,7 +390,7 @@ namespace Emby.MediaHealth.Core
                 }
             }
 
-            if (known != null && !DeepCheck.Wanted(DeepCheck.Name(options.DeepLevel), known.Deep))
+            if (known != null && !DeepCheck.Due(DeepCheck.Name(options.DeepLevel), known))
             {
                 result.Deep = known.Deep;
                 foreach (var i in known.Issues.Where(i => DeepCheck.IsDeepKind(i.Kind))) Add(i);
@@ -397,10 +408,21 @@ namespace Emby.MediaHealth.Core
             return result;
         }
 
+        /// <summary>Whether the file and its library folder can be read right now.</summary>
+        private static bool Reachable(string path) => Storage.CanRead(path) && Storage.LibrariesOf(path).All(Storage.Answers);
+
+        /// <summary>
+        /// A read error while the file and its library folder can be reached: a bad spot on the disk, or a file cut off
+        /// in its first bytes, when it comes back on a second try. A share that dropped out for a moment gives it once.
+        /// </summary>
+        private static bool DiskError(string path, string said) => Decode.ReadFailed(said) && Reachable(path);
+
         /// <summary>Throws when the tool's own words, or a look at the file now, say that it can't be opened: not a finding.</summary>
-        private static void MustReach(string path, string said)
+        /// <param name="again">This was the second try: a read error that came back is the file's own.</param>
+        private static void MustReach(string path, string said, bool again = false)
         {
             if (Storage.CanRead(path) && !Decode.CouldNotOpen(said)) return;
+            if (again && DiskError(path, said)) return;
             var why = (said ?? "").Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0 && Decode.CouldNotOpen(l));
             throw new UnreachableException("it couldn't be opened or read just now (drive or share offline?)" + (why == null ? "" : ": " + (why.Length > 160 ? why.Substring(0, 160) : why)));
         }
@@ -454,9 +476,12 @@ namespace Emby.MediaHealth.Core
             var stream = probe.format != null && probe.format.IsStream;
             // Theora's decoder can't skip to the full pictures.
             var allPictures = level < 2 && probe.MainVideo?.codec_name == "theora";
+            // Counted lines that leaving pictures out can cause.
+            var skipLines = 0;
             // The last lines, without addresses: at the end of a recording they may be about a picture cut in half.
             var lastLines = new Queue<string>();
             var refused = false;
+            string refusal = null;
 
             while (true)
             {
@@ -522,6 +547,7 @@ namespace Emby.MediaHealth.Core
                                     if (broke) { readBroke.Add(line.Trim()); return; }
                                     if (DeepCheck.IsStartLine(line)) { startLines.Add(line.Trim()); return; }
                                     outcome.ErrorCount++;
+                                    if (DeepCheck.FromSkipping(line)) skipLines++;
                                     if (outcome.Errors.Count < 5) outcome.Errors.Add(line.Trim());
                                     lastLines.Enqueue(DeepCheck.Plain(line));
                                     if (lastLines.Count > 40) lastLines.Dequeue();
@@ -578,12 +604,14 @@ namespace Emby.MediaHealth.Core
                             outcome.ErrorCount += startLines.Count - normal;
                             foreach (var l in startLines.Skip(normal))
                             {
+                                if (DeepCheck.FromSkipping(l)) skipLines++;
                                 if (outcome.Errors.Count < 5) outcome.Errors.Add(l);
                                 lastLines.Enqueue(DeepCheck.Plain(l));
                             }
                         }
                 }
                 // It couldn't be opened at all, now or when it was carried on with: the share is away.
+                refusal = r?.StdErr;
                 refused = r != null && partFrames == 0 && r.ExitCode != 0 && (Decode.CouldNotOpen(r.StdErr) || !Storage.CanRead(path));
                 // The read stopped well before the end. A share that stalled says the same as a file cut short, so
                 // it is read on from a little before that spot, twice at most for one spot. A file that really ends there
@@ -603,6 +631,18 @@ namespace Emby.MediaHealth.Core
                         outcome.ErrorCount += readBroke.Count;
                         outcome.Errors.AddRange(readBroke.Take(Math.Max(0, 5 - outcome.Errors.Count)));
                     }
+                if (r != null && level < 2 && !allPictures && !refused && skipLines > 0)
+                {
+                    // Lines that leaving pictures out can cause in a good film: once more with every picture, and only
+                    // what that says counts. It gets the time limit of a file of its own.
+                    allPictures = true;
+                    outcome.EveryPicture = true;
+                    lock (gate) { outcome.Errors.Clear(); outcome.ErrorCount = 0; skipLines = 0; lastLines.Clear(); outcome.PictureEnd = 0; outcome.Frames = framesBefore = 0; }
+                    from = brokeAt = 0;
+                    readAgain = 0;
+                    running.Reset();
+                    continue;
+                }
                 if (r != null) { outcome.ExitCode = r.ExitCode; break; }
                 if (timedOut) { outcome.TimedOut = true; break; }
                 if (held)
@@ -615,7 +655,8 @@ namespace Emby.MediaHealth.Core
             }
 
             // Nothing is said about a film that couldn't be read to its end because the share went away.
-            if (refused || !outcome.TimedOut && (outcome.ErrorCount > 0 || outcome.ExitCode != 0 || outcome.Frames == 0) && !Storage.CanRead(path))
+            // (Not "away" when the disk itself gives a read error each time while the rest of the library can be read.)
+            if (refused && !DiskError(path, refusal) || !outcome.TimedOut && (outcome.ErrorCount > 0 || outcome.ExitCode != 0 || outcome.Frames == 0) && !Storage.CanRead(path))
                 throw new UnreachableException("it couldn't be opened or read during the deep check (drive or share offline?)");
 
             // A recording stops in the middle of a picture: the lines about that one are no damage.
@@ -750,7 +791,7 @@ namespace Emby.MediaHealth.Core
         }
 
         /// <returns>The finding, and whether ffmpeg refused to start for want of a decoder.</returns>
-        private async Task<(Issue Issue, bool Refused)> DecodeTest(string path, double start, int seconds, bool atEnd, bool sound, TimeSpan timeout, CancellationToken ct)
+        private async Task<(Issue Issue, bool Refused)> DecodeTest(string path, double start, int seconds, bool atEnd, bool sound, TimeSpan timeout, int wait, CancellationToken ct, bool again = false)
         {
             var args = DecodeArgs(path, Math.Max(0, start), seconds, sound);
             var r = await WithTimeout(t => _ffmpeg.RunFfmpeg(args, t), timeout, ct).ConfigureAwait(false);
@@ -758,7 +799,12 @@ namespace Emby.MediaHealth.Core
             if (r == null) return (new Issue(Kinds.TestTimeout, (atEnd ? "last 20 s" : "first seconds") + ": the play test took longer than " + AudioTail.Span(timeout.TotalSeconds)), false);
             if (sound && Decode.NoDecoder(r.StdErr)) return (null, true);
             var issue = Decode.Judge(atEnd, r.ExitCode, r.StdOut, r.StdErr);
-            if (issue != null) MustReach(path, r.StdErr);
+            if (issue != null && !again && DiskError(path, r.StdErr))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(wait), ct).ConfigureAwait(false);
+                return await DecodeTest(path, start, seconds, atEnd, sound, timeout, wait, ct, true).ConfigureAwait(false);
+            }
+            if (issue != null) MustReach(path, r.StdErr, again);
             return (issue, false);
         }
 

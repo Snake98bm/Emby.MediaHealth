@@ -524,6 +524,11 @@ namespace Emby.MediaHealth.Core
         /// <summary>Whether ffmpeg or ffprobe says it couldn't get at the file.</summary>
         public static bool CouldNotOpen(string stderr) => Away.IsMatch(stderr ?? "");
 
+        private static readonly Regex ReadError = new Regex(@"Input/output error|I/O error", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        /// <summary>A plain read error, with no word about a network or a share: what a bad spot on the disk gives.</summary>
+        public static bool ReadFailed(string stderr) => ReadError.IsMatch(stderr ?? "") && !Away.IsMatch(ReadError.Replace(stderr ?? "", ""));
+
         // "Decoding requested, but no decoder found for: ac4" (6 and later), "Decoder (codec ac4) not found for input stream #0:1" (5).
         private static readonly Regex NoDecoderLine = new Regex(@"no decoder found|Decoder \(codec [^)]*\) not found", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 

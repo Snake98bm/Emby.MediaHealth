@@ -166,7 +166,7 @@ public sealed class Checks070Tests : IDisposable
         var away = Script("away.sh", _ffmpeg, "echo \"[in#0 @ 0x55] Error opening input: No route to host\" >&2; echo 'Error opening input file x.' >&2; exit 1");
         await Assert.ThrowsAsync<UnreachableException>(() => Check(path, 0, With(away, _ffprobe)));
         // ffprobe can't.
-        var probe = Script("probe.sh", _ffprobe, "echo 'x.mkv: Input/output error' >&2; exit 1");
+        var probe = Script("probe.sh", _ffprobe, "echo 'x.mkv: Host is down' >&2; exit 1");
         await Assert.ThrowsAsync<UnreachableException>(() => Check(path, 0, With(_ffmpeg, probe)));
         // The deep check, which is asked for on its own.
         await Assert.ThrowsAsync<UnreachableException>(() => With(away, _ffprobe).DeepOnly(path, false, Deep(2), CancellationToken.None));

@@ -89,6 +89,9 @@ namespace Emby.MediaHealth.Core
         /// <summary>For tests: called when the copy is ready, before it takes the video's place.</summary>
         internal Action BeforeSwap { get; set; }
 
+        /// <summary>For tests: called right before the swap itself, after the last look at the file.</summary>
+        internal Action DuringSwap { get; set; }
+
         public static FixWhat For(string kind) =>
             kind == Kinds.SarMismatch || kind == Kinds.SarOdd ? FixWhat.PixelShape
             : kind == Kinds.AudioTailSilent ? FixWhat.SilentTail
@@ -137,6 +140,12 @@ namespace Emby.MediaHealth.Core
             // A click is a person's word: only the scheduled run leaves a restored file alone.
             lock (Gate)
             {
+                // A video another fix had to leave half way (its share went away) comes first.
+                if (state.CutShort.Count > 0)
+                {
+                    CrashRepair.Swaps(state, line => _log.Warn(line));
+                    save(state);
+                }
                 if (Unattended && state.LeaveRestored(path)) return "it was restored from its backup, so it is left as it is";
                 var folder = BackupPaths.Problem(state, mode, backupFolder, LibraryFolders?.Invoke());
                 if (folder != null) return folder;
@@ -283,6 +292,8 @@ namespace Emby.MediaHealth.Core
                 save(state);
             }
             string prepared = null, part = null;
+            // True from the moment the video is taken from its place until it is back and its backup is on the list.
+            var halfWay = false;
             try
             {
                 var (temp, problem) = await makeCopy().ConfigureAwait(false);
@@ -322,6 +333,10 @@ namespace Emby.MediaHealth.Core
                         state.InProgressBackup = BackupPaths.For(path, mode, backupFolder);
                         save(state);
                     }
+                    // Known before the swap: the share may be gone right after it.
+                    var written = FileStamp.OrNull(temp);
+                    halfWay = true;
+                    DuringSwap?.Invoke();
                     var result = BackupManager.ReplaceVideo(path, temp, mode, backupFolder, kept?.BackupPath, prepared);
                     prepared = result.Success ? null : prepared;
                     if (result.Success) RewriteList.Add(path, start, FileStamp.OrNull(path));
@@ -336,7 +351,8 @@ namespace Emby.MediaHealth.Core
                         }
                         catch (Exception ex) { _log.Warn($"{path} now holds the new copy, but it couldn't be renamed to {moveTo}: {ex.Message}"); }
                     }
-                    BackupLedger.Record(state, path, result, kept, replaced, result.Success ? FileStamp.Of(at) : null, new List<string> { note }, start);
+                    BackupLedger.Record(state, path, result, kept, replaced, result.Success ? FileStamp.OrNull(at) ?? written : null, new List<string> { note }, start);
+                    halfWay = !result.Success && !File.Exists(path);
                     if (!result.Success) return result.Message;
                     if (result.Message != null) _log.Warn($"{path}: {result.Message}");
                     _log.Info($"Fixed {path}" + (at != path ? $", now {at}" : "") + (result.BackupPath != null ? $"; backup {result.BackupPath}" : "; no backup kept"));
@@ -371,9 +387,12 @@ namespace Emby.MediaHealth.Core
                 lock (Gate)
                 {
                     if (part != null) state.Copying.Remove(part);
+                    // Its share went away in the middle of the swap: put right now if it is back, else kept on record.
+                    if (halfWay) state.CutShort.Add(new CutShortSwap { Video = path, Backup = state.InProgressBackup });
                     state.InProgress = null;
                     state.InProgressBackup = null;
-                    Leftovers.Clean(path);
+                    if (halfWay) CrashRepair.Swaps(state, line => _log.Warn(line));
+                    else Leftovers.Clean(path);
                     save(state);
                 }
             }

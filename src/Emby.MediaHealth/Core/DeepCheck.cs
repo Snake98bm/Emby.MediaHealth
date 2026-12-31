@@ -31,6 +31,15 @@ namespace Emby.MediaHealth.Core
         /// <summary>A file is deep-checked once per level: again only when a deeper level is asked for than it had.</summary>
         public static bool Wanted(string setting, string had) => Level(setting) > Level(had);
 
+        /// <summary>
+        /// As <see cref="Wanted"/> for a file's record. Also a finding the keyframes level made before it looked twice
+        /// (see <see cref="FromSkipping"/>): that one is made again, once.
+        /// </summary>
+        public static bool Due(string setting, FileResult record) =>
+            Wanted(setting, record?.Deep) || Level(setting) >= 1 && Level(record?.Deep) == 1
+            && record.Issues.Any(i => i.Kind == Kinds.DeepErrors && (i.Detail ?? "").StartsWith("deep check (" + Words(1) + ")", StringComparison.Ordinal) && FromSkipping(i.Detail))
+            && !record.Issues.Any(i => i.Kind == Kinds.DeepTimeout);
+
         public static bool IsDeepKind(string kind) => kind == Kinds.DeepErrors || kind == Kinds.PictureEndsEarly || kind == Kinds.DeepTimeout;
 
         /// <param name="from">Seconds into the file to carry on from (after a pause for playback); 0 for the start.</param>
@@ -77,6 +86,18 @@ namespace Emby.MediaHealth.Core
 
         /// <summary>A line that is normal where decoding starts in the middle of a group of pictures (see <see cref="Checker.Deep"/>).</summary>
         public static bool IsStartLine(string line) => !string.IsNullOrWhiteSpace(line) && !Noise.IsMatch(line) && AfterSeek.IsMatch(line);
+
+        // What the H.264 decoder says of a good film when the pictures between the full ones are left out: many films
+        // (18 Doctor Who episodes, Dec 2026) mark which earlier pictures to drop, and those were never decoded.
+        private static readonly Regex Skipping = new Regex(
+            @"mmco: unref|number of reference frames \(\d+\+\d+\) exceeds max|reference picture missing|Missing reference picture|co located POCs",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        /// <summary>
+        /// A line that decoding only the full pictures can cause by itself. It is no proof of damage and none that the film
+        /// is whole: the film is decoded picture by picture then, and what that says counts.
+        /// </summary>
+        public static bool FromSkipping(string line) => !string.IsNullOrEmpty(line) && Skipping.IsMatch(line);
 
         /// <summary>How much of the film after a start or a jump may give such lines.</summary>
         public const int StartSeconds = 15;
@@ -126,6 +147,8 @@ namespace Emby.MediaHealth.Core
         public sealed class Outcome
         {
             public int Level;
+            /// <summary>The keyframes level went over the film a second time, every picture (see <see cref="FromSkipping"/>).</summary>
+            public bool EveryPicture;
             /// <summary>The first error lines, in order (a handful are kept).</summary>
             public List<string> Errors = new List<string>();
             public int ErrorCount;
@@ -146,7 +169,7 @@ namespace Emby.MediaHealth.Core
         public static List<Issue> Judge(Outcome o, long size, double duration, double? soundEnd, bool tailListed)
         {
             var issues = new List<Issue>();
-            var mode = Words(o.Level);
+            var mode = Words(o.Level) + (o.EveryPicture ? ", then every picture" : "");
             if (o.TimedOut)
             {
                 issues.Add(new Issue(Kinds.DeepTimeout,

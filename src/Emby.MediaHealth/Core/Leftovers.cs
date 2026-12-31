@@ -43,12 +43,11 @@ namespace Emby.MediaHealth.Core
         /// its original back from the fresh backup; a backup made but not listed is listed when the new file is in place,
         /// or deleted when the swap never happened (the video there is still the original). Call before <see cref="Clean"/>.
         /// </summary>
+        /// <param name="failed">Set when it went wrong now: worth another try later.</param>
         /// <returns>What was done, for the log; null when nothing.</returns>
-        public static string RepairSwap(HealthState state)
+        public static string RepairSwap(HealthState state, string video, string backup, out bool failed)
         {
-            var video = state.InProgress;
-            var backup = state.InProgressBackup;
-            state.InProgressBackup = null;
+            failed = false;
             if (video == null || backup == null) return null;
             try
             {
@@ -79,6 +78,7 @@ namespace Emby.MediaHealth.Core
             }
             catch (Exception ex)
             {
+                failed = true;
                 return "couldn't tidy up after the interrupted run on " + video + ": " + ex.Message;
             }
         }
