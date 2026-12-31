@@ -70,6 +70,15 @@ namespace Emby.MediaHealth.Core
         public bool RemoveFolder { get; set; }
     }
 
+    /// <summary>A video whose new file was being put in its place when the share went away.</summary>
+    public class CutShortSwap
+    {
+        public string Video { get; set; }
+
+        /// <summary>The backup being made for it, not on the restore list yet; null when no new one was made.</summary>
+        public string Backup { get; set; }
+    }
+
     /// <summary>What the last check found in one file.</summary>
     public class FileResult
     {
@@ -254,6 +263,12 @@ namespace Emby.MediaHealth.Core
         /// <summary>The new backup being made for <see cref="InProgress"/> while its new file is swapped in.</summary>
         public string InProgressBackup { get; set; }
 
+        /// <summary>
+        /// Swaps that failed half way because the share went away, so the original couldn't be put back or its backup
+        /// couldn't be listed then: put right as soon as the folder can be reached (<see cref="CrashRepair.Swaps"/>).
+        /// </summary>
+        public List<CutShortSwap> CutShort { get; set; } = new List<CutShortSwap>();
+
         /// <summary>The episode renames being done right now, one entry a folder: finished or undone after a hard stop.</summary>
         public List<RenameJournal> Renaming { get; set; } = new List<RenameJournal>();
 
@@ -340,6 +355,7 @@ namespace Emby.MediaHealth.Core
                 state.IgnoredFiles = new Dictionary<string, IgnoreMark>(state.IgnoredFiles ?? new Dictionary<string, IgnoreMark>(), StringComparer.OrdinalIgnoreCase);
                 state.BackupFolders = new Dictionary<string, string>(state.BackupFolders ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
                 state.Copying = state.Copying ?? new List<string>();
+                state.CutShort = (state.CutShort ?? new List<CutShortSwap>()).Where(c => c?.Video != null).ToList();
                 state.Backups = state.Backups ?? new List<BackupEntry>();
                 state.Restored = state.Restored ?? new List<string>();
                 state.RestoredFiles = new Dictionary<string, FileStamp>(state.RestoredFiles ?? new Dictionary<string, FileStamp>(), StringComparer.OrdinalIgnoreCase);

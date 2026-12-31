@@ -1105,7 +1105,7 @@ namespace Emby.MediaHealth.ScheduledTasks
 
         /// <summary>A file on record, unchanged and not due for its re-check, that only lacks the deep check asked for.</summary>
         internal static bool DeepOnlyDue(FileResult previous, string path, PluginConfiguration cfg) =>
-            DeepCheck.Wanted(cfg.DeepCheck, previous?.Deep) && NotDueByAge(previous, cfg)
+            DeepCheck.Due(cfg.DeepCheck, previous) && NotDueByAge(previous, cfg)
             && !previous.Issues.Any(i => i.Kind == Kinds.TestTimeout || i.Kind == Kinds.Missing) && StampFits(path, previous);
 
         /// <param name="away">Set for a file on record that can't be looked at right now.</param>
@@ -1126,7 +1126,7 @@ namespace Emby.MediaHealth.ScheduledTasks
                 return !away;
             }
             // Unchanged and not due: only when a deeper check is asked for than this file has had.
-            return DeepCheck.Wanted(cfg.DeepCheck, r.Deep);
+            return DeepCheck.Due(cfg.DeepCheck, r);
         }
 
         /// <returns>false when the run was stopped while waiting. Comes back early when a fix was asked for.</returns>

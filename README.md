@@ -187,6 +187,12 @@ Two fixes that were refused by their own after-check (forum report):
 - **Pixel shape on MP4**: frame sizes like 1916x1036 came out a hair off square again (28801:28800, 32767:32766) and the fixed copy was thrown away. ffmpeg's `-aspect` option rounds the shape to numbers up to 255. The fix now leaves that option out when it can't carry the shape exactly, and tries the other way before giving up.
 - **Silent end trim**: "its picture ends at 0.0s" on a copy that was fine. When no picture was found in the copy's last half minute (another track keeps the file long, or cover art is listed as the first video), that was taken for no picture at all. The last picture is now looked for, and cover art is never taken for the film's video in any test.
 
+## 0.7.1
+
+- **Deep check, keyframes only**: some good films (a run of Doctor Who episodes) were listed as damaged with thousands of lines like "mmco: unref short failure" and "number of reference frames exceeds max". Leaving out the pictures between the keyframes causes those lines by itself. Such a film is now decoded once more with every picture, and it is only listed when that finds something. Files already listed this way are looked at again at the next check, without a click.
+- **A film that can never be opened** because of a bad spot on the disk, or that is cut off in its first few hundred bytes, was taken for a drive that is away and skipped at every run. When the same read error comes back on a second try while the library can be read, it is now listed.
+- **A share that goes away in the instant a fixed copy takes the video's place**: MediaHealth keeps on record which video was left half way, and puts its original back (or its backup on the Backups tab) as soon as the share is there again.
+
 ## 0.7.0
 
 Fewer wrong findings:

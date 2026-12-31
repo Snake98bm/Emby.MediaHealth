@@ -147,7 +147,7 @@ namespace Emby.MediaHealth
             {
                 lock (StateGate)
                 {
-                    if (state.InProgress == null && state.Renaming.Count == 0 && state.Copying.All(BackupManager.PartInUse) && StateStore.LastFallback == null) return;
+                    if (state.InProgress == null && state.CutShort.Count == 0 && state.Renaming.Count == 0 && state.Copying.All(BackupManager.PartInUse) && StateStore.LastFallback == null) return;
                     CrashRepair.Run(state, Backups, Configuration.BackupFolder, say);
                     SaveState(state);
                 }
